@@ -1,0 +1,18 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: tapdata-server
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/tapdata}
+    username: ${DB_USERNAME:tapdata}
+    password: ${DB_PASSWORD:tapdata}
+  flyway:
+    enabled: true
+  jackson:
+    default-property-inclusion: non_null
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
