@@ -7,6 +7,7 @@ import ManagementTable from './components/ManagementTable';
 import Dialog from './components/Dialog';
 import { ConnectorIcon } from './components/FlowElements';
 import { catalog, clockTime, compact, createId, formatDate, loadWorkspace, number, workspaceKey } from './model';
+import { createFlow as createFlowApi, createVersion as createVersionApi, isApiAvailable, listFlows, listVersions, updateFlow as updateFlowApi } from './api';
 import type { FlowDraft, FlowNode, FlowVersion, NodeKind, Workspace, WorkspaceFlow } from './model';
 
 type Page = 'flows' | 'connections' | 'monitoring' | 'versions' | 'editor';
@@ -40,8 +41,31 @@ export default function App() {
   const [toast, setToast] = useState('');
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const storageFailed = useRef(false);
+  const apiReady = useRef(false);
+  const [backendConnected, setBackendConnected] = useState(false);
   const notify = useCallback((message: string) => { setToast(message); clearTimeout(toastTimer.current); toastTimer.current = setTimeout(() => setToast(''), 3500); }, []);
   useEffect(() => () => clearTimeout(toastTimer.current), []);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (!(await isApiAvailable()) || cancelled) return;
+      try {
+        let flows = await listFlows();
+        if (!flows.length) {
+          const local = loadWorkspace();
+          flows = await Promise.all(local.flows.map(flow => createFlowApi(flow)));
+        }
+        const versions = (await Promise.all(flows.map(flow => listVersions(flow.id)))).flat();
+        if (!cancelled) {
+          apiReady.current = true;
+          setBackendConnected(true);
+          setWorkspace(current => ({ ...current, flows: flows.map(flow => ({ ...flow, logs: current.flows.find(item => item.id === flow.id)?.logs || [] })), versions: versions.length ? versions : current.versions }));
+        }
+      } catch { if (!cancelled) setBackendConnected(false); }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
   useEffect(() => {
     try { localStorage.setItem(workspaceKey, JSON.stringify(workspace)); storageFailed.current = false; }
     catch { if (!storageFailed.current) notify('浏览器存储不可用，当前修改仅保留在本次会话'); storageFailed.current = true; }
@@ -62,11 +86,11 @@ export default function App() {
   }, [page, activeId]);
 
   const onDraft = useCallback((id: string, draft: FlowDraft) => setWorkspace(current => ({...current, flows: current.flows.map(flow => flow.id === id ? {...flow, ...draft} : flow)})), []);
-  const onSave = useCallback((id: string, draft: FlowDraft) => setWorkspace(current => ({
-    ...current,
-    flows: current.flows.map(flow => flow.id === id ? {...flow, ...draft} : flow),
-    versions: [{ id: createId('version'), flowId: id, name: draft.name, revision: Math.max(0, ...current.versions.filter(v => v.flowId === id).map(v => v.revision)) + 1, savedAt: draft.savedAt, nodes: structuredClone(draft.nodes), edges: structuredClone(draft.edges) }, ...current.versions],
-  })), []);
+  const onSave = useCallback(async (id: string, draft: FlowDraft) => {
+    let savedVersion: FlowVersion | null = null;
+    if (apiReady.current) { try { await updateFlowApi({ id, name: draft.name, nodes: draft.nodes, edges: draft.edges }); savedVersion = await createVersionApi(id); } catch { setBackendConnected(false); } }
+    setWorkspace(current => ({ ...current, flows: current.flows.map(flow => flow.id === id ? {...flow, ...draft} : flow), versions: [savedVersion || { id: createId('version'), flowId: id, name: draft.name, revision: Math.max(0, ...current.versions.filter(v => v.flowId === id).map(v => v.revision)) + 1, savedAt: draft.savedAt, nodes: structuredClone(draft.nodes), edges: structuredClone(draft.edges) }, ...current.versions] }));
+  }, []);
   const navigate = (next: Page) => { setPage(next); setVersionFilter(''); };
   const openFlow = (id: string, nodeId?: string) => { setActiveId(id); setInitialNodeId(nodeId); setPage('editor'); };
   const showVersions = (id: string) => { setVersionFilter(id); setPage('versions'); };
@@ -81,8 +105,13 @@ export default function App() {
     if (!newName.trim()) return;
     const date = new Date().toISOString();
     const flow: WorkspaceFlow = { id: createId('flow'), name: newName.trim(), nodes: [], edges: [], createdAt: date, updatedAt: date, savedAt: '', running: false, elapsed: 0, dirty: true, logs: [{time: clockTime(), level: 'info', source: '工作空间', message: '新数据流已创建'}] };
-    setWorkspace(current => ({...current, flows: [flow, ...current.flows]}));
-    setDialog(null); setNewName(''); openFlow(flow.id); notify('数据流已创建，添加节点开始编排');
+    const persist = async () => {
+      let next = flow;
+      if (apiReady.current) { try { next = await createFlowApi(flow); } catch { setBackendConnected(false); } }
+      setWorkspace(current => ({...current, flows: [next, ...current.flows]}));
+      setDialog(null); setNewName(''); openFlow(next.id); notify('数据流已创建，添加节点开始编排');
+    };
+    void persist();
   };
   const toggleFlow = (flow: WorkspaceFlow) => {
     if (!flow.running && (!flow.nodes.length || !flow.edges.length)) { notify('请先进入编排页添加节点并连接数据流'); return; }
@@ -99,7 +128,11 @@ export default function App() {
   };
   const restoreVersion = (version: FlowVersion) => {
     const date = new Date().toISOString();
-    setWorkspace(current => ({...current, flows: current.flows.map(flow => flow.id === version.flowId ? {...flow, name: version.name, nodes: structuredClone(version.nodes), edges: structuredClone(version.edges), running: false, dirty: true, updatedAt: date, logs: [{time: clockTime(), level: 'info' as const, source: '版本管理', message: `已恢复版本 v${version.revision}，流程保持暂停`}, ...flow.logs].slice(0, 100)} : flow)}));
+    const restore = async () => {
+      if (apiReady.current) { try { await updateFlowApi({ id: version.flowId, name: version.name, nodes: version.nodes, edges: version.edges }); } catch { setBackendConnected(false); } }
+      setWorkspace(current => ({...current, flows: current.flows.map(flow => flow.id === version.flowId ? {...flow, name: version.name, nodes: structuredClone(version.nodes), edges: structuredClone(version.edges), running: false, dirty: true, updatedAt: date, logs: [{time: clockTime(), level: 'info' as const, source: '版本管理', message: `已恢复版本 v${version.revision}，流程保持暂停`}, ...flow.logs].slice(0, 100)} : flow)}));
+    };
+    void restore();
     setVersionDetail(null); openFlow(version.flowId); notify(`已恢复 v${version.revision}，保存后将生成新版本`);
   };
 
@@ -111,7 +144,7 @@ export default function App() {
       <nav className="main-nav">{(Object.keys(pageInfo) as Exclude<Page, 'editor'>[]).map(key => {const NavIcon = pageInfo[key].icon; return <button title={pageInfo[key].title} key={key} className={page === key || (page === 'editor' && key === 'flows') ? 'active' : ''} onClick={() => navigate(key)}><NavIcon size={18}/><span>{pageInfo[key].title}</span>{key === 'flows' && <span className="nav-count">{String(workspace.flows.length).padStart(2, '0')}</span>}</button>;})}</nav>
     </aside>
     <main className="main-content">
-      <header className="topbar"><div className="breadcrumbs"><span>工作空间</span><ChevronRight size={14}/><strong>{info.title}</strong>{page === 'editor' && <><ChevronRight size={14}/><span>{activeFlow?.name}</span></>}</div><div className="topbar-actions"><span className="environment"><i/>开发环境</span><span className="topbar-separator"/><button className="topbar-help" onClick={() => setDialog('help')}>使用指南<ArrowUpRight size={13}/></button><span className="top-avatar">L</span></div></header>
+      <header className="topbar"><div className="breadcrumbs"><span>工作空间</span><ChevronRight size={14}/><strong>{info.title}</strong>{page === 'editor' && <><ChevronRight size={14}/><span>{activeFlow?.name}</span></>}</div><div className="topbar-actions"><span className="environment"><i/>{backendConnected ? '后端已连接' : '本地降级模式'}</span><span className="topbar-separator"/><button className="topbar-help" onClick={() => setDialog('help')}>使用指南<ArrowUpRight size={13}/></button><span className="top-avatar">L</span></div></header>
       {page === 'editor' && activeFlow ? <ReactFlowProvider key={activeFlow.id}><FlowEditor flow={activeFlow} initialNodeId={initialNodeId} onBack={() => navigate('flows')} onDraft={onDraft} onSave={onSave} onVersions={() => showVersions(activeFlow.id)}/></ReactFlowProvider> : <section className="management-page">
         <div className="management-heading"><div><span className="eyebrow">{info.english}</span><div className="management-title"><span><Icon size={23}/></span><h1>{info.title}</h1></div><p>{info.subtitle}</p></div><div className="management-heading-actions">{page === 'flows' ? <button className="button button-primary" onClick={() => {setNewName(''); setDialog('new');}}><Plus size={16}/>新建数据流</button> : page === 'connections' ? <button className="button button-primary" disabled={!workspace.flows.length} onClick={() => {setConnectionFlow(workspace.flows[0]?.id || ''); setConnectionName(''); setConnectionTable(''); setConnectionKind('mysql'); setDialog('connection');}}><Plus size={16}/>添加连接</button> : <span className="demo-pill"><Radio size={13}/>{page === 'monitoring' ? '模拟指标 · 实时更新' : '每次保存，生成一个版本'}</span>}</div></div>
         <div className="list-statistics">
@@ -154,7 +187,7 @@ export default function App() {
         ]}/>}
         <div className="management-footnote"><span><span className="small-green-dot"/>工作空间草稿自动暂存</span><span>{page === 'connections' ? '连接配置为演示，尚未连接真实数据库' : page === 'versions' ? '版本快照保存在当前浏览器中' : '当前为本地演示环境，运行指标为模拟数据'}</span></div>
       </section>}
-      <footer className="statusbar"><span><i className="small-green-dot"/>工作空间已连接<span className="footer-divider"/>本地演示环境</span><span>TapFlow<span className="footer-divider"/>让数据，自由流动</span></footer>
+      <footer className="statusbar"><span><i className="small-green-dot"/>{backendConnected ? '后端服务已连接' : '本地降级模式'}<span className="footer-divider"/>TapFlow</span><span>TapFlow<span className="footer-divider"/>让数据，自由流动</span></footer>
     </main>
     {dialog === 'new' && <Dialog title="创建数据流" onClose={() => setDialog(null)}><form onSubmit={event => {event.preventDefault(); createFlow();}}><p className="modal-description">新的数据流将独立保存，你可以随时在列表中切换。</p><label className="form-label">流程名称<input autoFocus required maxLength={40} placeholder="例如：客户数据实时同步" value={newName} onChange={event => setNewName(event.target.value)}/></label><div className="modal-actions"><button className="button button-light" type="button" onClick={() => setDialog(null)}>取消</button><button className="button button-primary" disabled={!newName.trim()} type="submit">创建并编排<ArrowRight size={15}/></button></div></form></Dialog>}
     {dialog === 'connection' && <Dialog title="添加数据连接" onClose={() => setDialog(null)}><form onSubmit={event => {event.preventDefault(); addConnection();}}><p className="modal-description">配置一个数据源或目标，添加到指定数据流。</p><label className="form-label">连接名称<input autoFocus required maxLength={30} placeholder="例如：客户业务数据库" value={connectionName} onChange={event => setConnectionName(event.target.value)}/></label><label className="form-label">连接类型<select value={connectionKind} onChange={event => setConnectionKind(event.target.value as NodeKind)}>{catalog.filter(c => c.category !== '数据处理').map(c => <option key={c.kind} value={c.kind}>{c.name} · {c.category}</option>)}</select></label><label className="form-label">所属流程<select value={connectionFlow} onChange={event => setConnectionFlow(event.target.value)}>{flowOptions.map(option => <option value={option.value} key={option.value}>{option.label}</option>)}</select></label><label className="form-label">数据表 / Topic<input placeholder="schema.table 或 topic 名称" value={connectionTable} onChange={event => setConnectionTable(event.target.value)}/></label><div className="modal-actions"><button type="button" className="button button-light" onClick={() => setDialog(null)}>取消</button><button className="button button-primary" type="submit" disabled={!connectionName.trim() || !connectionFlow}><Plus size={14}/>添加连接</button></div></form></Dialog>}

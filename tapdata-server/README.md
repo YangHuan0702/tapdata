@@ -12,7 +12,7 @@ gradle bootRun
 
 需要支持 Spring Boot 4 的 Gradle 版本（Gradle 8.14 或更新的 9.x），以及本机 Java 21。
 
-已在当前 Docker PostgreSQL 容器 `aoker-postgres` 中创建独立的 `tapdata` 数据库和同名应用账号，默认连接配置可直接使用。Flyway 会在应用首次启动时创建数据表。也可以通过 `SERVER_PORT` 设置 HTTP 端口，默认为 `8080`。
+已在当前 Docker PostgreSQL 容器 `aoker-postgres` 中创建独立的 `tapdata` 数据库和同名应用账号，默认连接配置可直接使用。Flyway 会在应用首次启动时创建数据表。也可以通过 `SERVER_PORT` 设置 HTTP 端口，默认为 `8080`。当前工作区的 8080 端口由其他服务占用，联调时请使用 `SERVER_PORT=18080`。
 
 ## API
 
