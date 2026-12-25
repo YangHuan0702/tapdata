@@ -16,3 +16,5 @@ spring:
 mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
+
+spring.web.error.include-message: always

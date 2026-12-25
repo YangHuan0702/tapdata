@@ -134,3 +134,16 @@ body { background: #f3f5f8; }
   .management-page { padding: 18px 13px 0; }
   .management-heading p { color: #667085; }
 }
+
+.edit-history > summary { display: list-item; align-content: center; cursor: pointer; font-weight: 500; }
+.edit-history > summary:focus-visible { outline: 2px solid #42679e; outline-offset: -2px; }
+.edit-history > p { padding: 12px 26px; color: #667085; }
+
+.modal:has(.processing-rules) { width: min(800px, 95vw); }
+.processing-rules fieldset { border: 1px solid #dce1e9; border-radius: 6px; padding: 14px; margin: 0 0 16px; min-width: 0; }
+.processing-rules legend { padding: 0 6px; font-size: 12px; }
+.rule-expression { width: 100%; min-height: 6em; resize: vertical; padding: 10px; border: 1px solid #d9dee6; border-radius: 5px; font: 13px/1.5 monospace; }
+.node-scope, .rule-inputs { margin-bottom: 16px; }
+.node-scope pre, .rule-inputs small { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7em; overflow: auto; }
+.node-scope pre, .node-scope p, .rule-inputs small { display: block; margin: 6px 0; color: #596579; }
+.rule-inputs { padding: 12px; background: #f6f8fb; font-size: 12px; }

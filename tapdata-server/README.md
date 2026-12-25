@@ -1,13 +1,16 @@
 # tapdata-server
 
-TapFlow 后端基础工程，使用 Java 21、Spring Boot、MyBatis-Plus、Gradle 和 PostgreSQL。当前提供流程草稿管理与不可变版本快照 API。流程图定义以 JSONB 保存，运行状态和部署资源暂未接入。
+TapFlow 后端基础工程，使用 Java 21、Spring Boot、MyBatis-Plus、Gradle 和 PostgreSQL。提供流程草稿、版本、连接管理及批处理执行 API。流程图以 JSONB 保存，发布、调度、执行及告警状态保存在 PostgreSQL。
 
 ## 启动
 
 当前开发环境已准备好 PostgreSQL 数据库和应用账号。默认连接为 `localhost:5432/tapdata`，账号密码为 `tapdata/tapdata`，仅供本地开发使用。其他环境可通过 `DB_URL`、`DB_USERNAME`、`DB_PASSWORD` 覆盖配置。在本目录运行：
 
 ```bash
-gradle bootRun
+python3 -m venv /tmp/tapflow-venv
+/tmp/tapflow-venv/bin/pip install -r requirements.txt
+mkdir -p /tmp/tapflow-data
+TAP_PYTHON=/tmp/tapflow-venv/bin/python TAP_FILE_ROOTS=/tmp/tapflow-data SERVER_PORT=18080 gradle bootRun
 ```
 
 需要支持 Spring Boot 4 的 Gradle 版本（Gradle 8.14 或更新的 9.x），以及本机 Java 21。
@@ -39,3 +42,31 @@ gradle bootRun
 ```
 
 版本创建可选请求体 `{"createdBy":"operator"}`。返回的 `specHash` 是该版本流程图 JSON 的 SHA-256。
+
+数据连接通过 `GET /api/v1/connections` 查询，通过 `POST /api/v1/connections` 独立创建。配置字段包括 name、kind、host、port、database、username 和 credentialRef。kind 支持 mysql、postgres、warehouse（ClickHouse）和 kafka。credentialRef 是密码的环境变量名，可为空。流程节点在 graphDefinition 中通过 data.connectionId 引用连接。
+
+文件连接也使用 connections 接口。kind 为 s3 时提交 bucket 和 region，为 local 时提交 rootDirectory（服务端绝对路径）。文件节点用 data.filePath 指定对象键或根目录内的相对路径，data.fileFormat 支持 CSV、JSONL、Parquet。
+
+
+## 执行环境
+
+Spring Boot 从 JAR 读取 worker.py，每次任务启动独立的 Python 进程。建议使用 Python 3.13，最低 3.12。CSV、JSONL 与规则处理使用标准库。自定义 SQL、数据库、Kafka、S3、Parquet 需要 requirements.txt 中的对应模块。使用下面的环境变量限定服务端资源，列表均用英文逗号分隔，默认空列表。
+
+| 变量 | 示例 | 用途 |
+| --- | --- | --- |
+| TAP_PYTHON | /tmp/tapflow-venv/bin/python | 执行解释器，默认 python3 |
+| TAP_FILE_ROOTS | /srv/import,/srv/export | 允许的根目录，子目录也可以注册 |
+| TAP_ENDPOINTS | db.internal:5432,broker:9092 | 数据库和 Kafka 引导地址 |
+| TAP_CREDENTIALS | ORDER_READ_PASSWORD | 允许引用的环境变量名，密码由运行环境注入 |
+| TAP_BUCKETS | team-data | 允许的 S3 Bucket，使用运行环境身份 |
+
+数据源和目标使用对应连接的权限。自定义查询使用单条 SELECT，数据库源建议采用只读账号。Kafka 支持无认证或 SASL_SSL PLAIN，消息值采用 JSON 对象。运行环境需限制工作台访问范围，当前接口沿用项目的单工作区模式。
+
+## 任务语义
+
+- GET /api/v1/flows/summary 读取列表，GET /api/v1/flows/{id}/history 返回版本摘要。PUT 草稿和 POST /api/v1/flows/{id}/snapshot 可携带 expectedUpdatedAt 检测冲突，快照保存同时更新草稿。恢复指定版本时服务端先创建备份。
+- POST /api/v1/inspect/preview?focus=节点ID 读取上游并返回最多 50 行样本，validate 校验整图。每次预览或校验最多运行 45 秒。字段表达式采用 SQLite 标量表达式，文本常量用单引号，列名用双引号。CSV 字段默认是字符串，可用 CAST(amount AS REAL) 转换。
+- POST /api/v1/flows/{id}/publish?version=版本ID&minutes=0&start=true 校验快照并发布。0 表示手动，其他值表示固定分钟间隔。start=true 同事务入队。PUT /api/v1/flows/{id}/pause?value=true 暂停后续调度。GET /api/v1/runs 查询最近 250 次执行，alerts=true 查询待确认失败。执行中可请求停止，失败可手动重试。
+- 单次任务上限 10 分钟，单个输入文件最多 64 MiB，单节点最多 10 万行。单进程服务最多并行两条流程，同一流程串行。运行时读取发布版本与当前连接配置。关系库增量字段要求唯一、递增、非空整数，每次取一个批次，仅成功后推进该版本的游标。新版本从头读取。其余来源全量读取，Kafka 每次从最早可用消息开始，适合有界数据。多上游按节点 ID 顺序合并。
+- 数据库和 Kafka 追加写入。文件目标以覆盖方式输出，空结果保留原文件并报告失败。增量模式使用追加目标。写入事务范围限于单个支持事务的数据库目标。停止或重试前请核对已写入的目标，跨目标、分批写入和外部消息可能产生部分结果或重复记录。
+- 在后端目录执行 python3 -B -m unittest discover -s src/test/python -v 可验证批处理逻辑。

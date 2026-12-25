@@ -1,0 +1,325 @@
+import { useEffect, useState } from 'react';
+import { ReactFlow, Background, MarkerType } from '@xyflow/react';
+import { request, type VersionView, send, message, statusNames, type Run, type Report } from '../api';
+import { formatDate } from '../model';
+import ManagementTable from './ManagementTable';
+import Dialog from './Dialog';
+
+export function Badge({ status }: { status: string }) {
+  return <span className={'state ' + status}>{statusNames[status] || status}</span>;
+}
+export function Results({ report, onFocus }: { report: Report; onFocus?: (id: string) => void }) {
+  return (
+    <div className="results">
+      {report.error && (
+        <p role="alert">
+          {report.label} {report.error}{' '}
+          {report.node && onFocus && <button onClick={() => onFocus(report.node!)}>定位节点</button>}
+        </p>
+      )}
+      {[report.before, report.after].map((rows, i) => {
+        if (!rows) return null;
+        const keys = Object.keys(rows[0] || {});
+        return (
+          <div key={i}>
+            <h4>
+              {i ? '输出' : '输入'}样本 · {rows.length} 行
+            </h4>
+            <div className="scroll-table">
+              <table>
+                <thead>
+                  <tr>
+                    {keys.map((k) => (
+                      <th key={k}>{k}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row, n) => (
+                    <tr key={n}>
+                      {keys.map((k) => (
+                        <td key={k}>{String(row[k] ?? 'NULL')}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })}
+      {Object.keys(report.metrics || {}).length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th>节点</th>
+              <th>输入</th>
+              <th>输出</th>
+              <th>写入</th>
+              <th>读取重试</th>
+              <th>耗时</th>
+              <th>处理速率</th>
+            </tr>
+          </thead>
+          <tbody>
+            {Object.entries(report.metrics).map(([id, m]) => (
+              <tr key={id}>
+                <td>{onFocus ? <button onClick={() => onFocus(id)}>{m.label}</button> : m.label}</td>
+                <td>{m.inputs}</td>
+                <td>{m.outputs}</td>
+                <td>{m.written ?? '—'}</td>
+                <td>{m.retries || 0}</td>
+                <td>{m.ms} ms</td>
+                <td>{m.ms ? Math.round((m.outputs * 1000) / m.ms) + ' 行/s' : '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+function ExecutionGraph({ run, report }: { run: Run; report: Report }) {
+  const [version, setVersion] = useState<VersionView>();
+  const [error, setError] = useState('');
+  const [selected, setSelected] = useState('');
+  useEffect(() => {
+    request<VersionView>('/flows/' + run.flowId + '/versions/' + run.versionId)
+      .then(setVersion)
+      .catch((e) => setError(message(e)));
+  }, [run.flowId, run.versionId]);
+  if (!version) return <p>{error || '载入执行版本…'}</p>;
+  const nodes = (version.graphDefinition.nodes || []).map((n) => {
+    const m = report.metrics?.[n.id];
+    const failed = report.node === n.id;
+    return {
+      id: n.id,
+      position: n.position,
+      style: { width: 212, borderColor: failed ? '#bf3030' : m ? '#199672' : '#abbacc', borderWidth: 2 },
+      data: {
+        label: (
+          <div>
+            <b>{n.data.label}</b>
+            <p>
+              {failed
+                ? '执行失败'
+                : m
+                  ? m.inputs + ' 入 · ' + m.outputs + ' 出 · ' + m.ms + ' ms'
+                  : n.data.enabled
+                    ? '未完成'
+                    : '已禁用'}
+            </p>
+          </div>
+        ),
+      },
+    };
+  });
+  const edges = (version.graphDefinition.edges || []).map((e) => ({
+    id: e.id,
+    source: e.source,
+    target: e.target,
+    type: 'straight',
+    markerEnd: { type: MarkerType.ArrowClosed },
+  }));
+  const metric = report.metrics?.[selected];
+  return (
+    <>
+      <div style={{ height: 245 }}>
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          fitView
+          nodesDraggable={false}
+          nodesConnectable={false}
+          onNodeClick={(_, n) => setSelected(n.id)}
+        >
+          <Background />
+        </ReactFlow>
+      </div>
+      {metric && (
+        <p>
+          {metric.label} · 处理 {metric.outputs} 行 · {metric.ms} ms{' '}
+          {metric.written !== undefined ? ' · 写入 ' + metric.written + ' 行' : ''}
+        </p>
+      )}
+    </>
+  );
+}
+export default function Operations({
+  flow = '',
+  alerts = false,
+  home = false,
+  refresh,
+  onFocus,
+}: {
+  flow?: string;
+  alerts?: boolean;
+  home?: boolean;
+  refresh: () => void;
+  onFocus?: (id: string) => void;
+}) {
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [error, setError] = useState('');
+  const [detailId, select] = useState<string>();
+  const detail = runs.find((r) => r.id === detailId);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      try {
+        const next = await request<Run[]>('/runs?flow=' + flow + '&alerts=' + alerts);
+        if (active) {
+          setRuns(next);
+          setError('');
+        }
+      } catch (e) {
+        if (active) setError(message(e));
+      }
+    }
+    load();
+    const timer = setInterval(load, 5000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [flow, attempt, alerts]);
+  async function act(r: Run, action: string) {
+    try {
+      if (action === 'retry') {
+        if (!confirm('重新执行 v' + r.revision + ' 可能重复写入已经成功的批次，确认重试？')) return;
+        await send('/flows/' + r.flowId + '/run?retry=' + r.id);
+      } else await send('/runs/' + r.id + '/' + action, undefined, 'PUT');
+      setAttempt((n) => n + 1);
+      refresh();
+    } catch (e) {
+      setError(message(e));
+    }
+  }
+  const failures = runs.filter((r) => r.state === 'FAILED' && !r.acknowledged);
+  const volumes = runs
+    .filter((r) => r.detail)
+    .slice(0, 24)
+    .reverse()
+    .map((r) => {
+      const result: Report = JSON.parse(r.detail!);
+      return {
+        name: r.name,
+        date: r.startedAt,
+        count: Object.values(result.metrics || {}).reduce((sum, m) => sum + (m.written || 0), 0),
+      };
+    });
+  const max = Math.max(1, ...volumes.map((v) => v.count));
+  return (
+    <>
+      {error && <p role="alert">{error}</p>}
+      {home && (
+        <>
+          <div className="summary-cards">
+            <a href="#runs">
+              执行中 <b>{runs.filter((r) => !r.finishedAt).length}</b>
+            </a>
+            <a href="#alerts">
+              待处理告警 <b>{failures.length}</b>
+            </a>
+            <a href="#runs">
+              近 24 次写入行数 <b>{volumes.reduce((a, b) => a + b.count, 0).toLocaleString()}</b>
+            </a>
+          </div>
+          {volumes.length > 0 && (
+            <section className="trend">
+              <strong>每次执行写入行数</strong>
+              <div>
+                {volumes.map((v, i) => (
+                  <i
+                    key={i}
+                    style={{ height: Math.max(3, (v.count / max) * 100) + '%' }}
+                    title={v.name + ' · ' + formatDate(v.date) + ' · ' + v.count + ' 行'}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+        </>
+      )}
+      <ManagementTable
+        rows={alerts ? failures : home ? runs.slice(0, 5) : runs}
+        title={alerts ? '待处理告警' : flow ? '流程运行日志' : home ? '最近执行' : '执行记录'}
+        emptyText={alerts ? '没有待处理告警' : '暂无执行记录'}
+        placeholder="搜索流程或错误"
+        rowKey={(r) => r.id}
+        searchText={(r) => r.name + ' ' + r.detail}
+        filters={[
+          {
+            key: 'state',
+            label: '状态',
+            options: Object.entries(statusNames).map(([value, label]) => ({ value, label })),
+            value: (r) => r.state,
+          },
+        ]}
+        columns={[
+          {
+            key: 'name',
+            title: '流程 / 版本',
+            render: (r) => (
+              <a href={'#edit/' + r.flowId}>
+                {r.name} · v{r.revision}
+              </a>
+            ),
+          },
+          { key: 'status', title: '执行状态', render: (r) => <Badge status={r.state} /> },
+          { key: 'time', title: '开始时间', render: (r) => formatDate(r.startedAt) },
+          {
+            key: 'duration',
+            title: '耗时',
+            render: (r) =>
+              r.finishedAt
+                ? Math.max(0, Date.parse(r.finishedAt) - Date.parse(r.startedAt)) + ' ms'
+                : '—',
+          },
+          {
+            key: 'actions',
+            title: '操作',
+            render: (r) => (
+              <div className="table-actions">
+                <button onClick={() => select(r.id)}>日志</button>
+                {!r.finishedAt && <button onClick={() => act(r, 'stop')}>停止</button>}
+                {['FAILED', 'STOPPED'].includes(r.state) && (
+                  <button onClick={() => act(r, 'retry')}>重试</button>
+                )}
+                {r.state === 'FAILED' && !r.acknowledged && (
+                  <button onClick={() => act(r, 'ack')}>确认告警</button>
+                )}
+              </div>
+            ),
+          },
+        ]}
+      />
+      {detail && (
+        <Dialog title={detail.name + ' · v' + detail.revision} onClose={() => select(undefined)}>
+          <Badge status={detail.state} />
+          <p className="modal-description">
+            {formatDate(detail.startedAt)} — {formatDate(detail.finishedAt || '')}
+          </p>
+          {detail.detail ? (
+            <>
+              <ExecutionGraph run={detail} report={JSON.parse(detail.detail)} />
+              <Results
+                report={JSON.parse(detail.detail)}
+                onFocus={
+                  onFocus
+                    ? (id) => {
+                        select(undefined);
+                        onFocus(id);
+                      }
+                    : undefined
+                }
+              />
+            </>
+          ) : (
+            <p>等待执行结果</p>
+          )}
+        </Dialog>
+      )}
+    </>
+  );
+}

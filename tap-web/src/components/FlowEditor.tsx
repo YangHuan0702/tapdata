@@ -1,193 +1,1447 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ReactFlow, Background, BackgroundVariant, MiniMap, useNodesState, useEdgesState, useReactFlow, addEdge, getOutgoers } from '@xyflow/react';
+import {
+  ReactFlow,
+  Background,
+  BackgroundVariant,
+  MiniMap,
+  useNodesState,
+  useEdgesState,
+  useReactFlow,
+  addEdge,
+  getOutgoers,
+} from '@xyflow/react';
 import type { Connection, NodeChange, EdgeChange } from '@xyflow/react';
-import { Activity, ArrowLeft, ArrowDownToLine, ArrowRight, ArrowUpRight, BookOpen, Check, CheckCheck, Clock3, Cloud, Copy, Download, Ellipsis, GitBranch, Hand, Maximize, MousePointer2, PanelBottomClose, PanelBottomOpen, Pause, Play, Plus, Radio, Redo2, Search, Settings2, ShieldCheck, SlidersHorizontal, Trash2, Undo2, Workflow, X, Zap, ZoomIn, ZoomOut } from 'lucide-react';
-import { ConnectorIcon, DataFlowEdge, ProcessorNode, Sparkline } from './FlowElements';
-import { advanceEdges } from '../simulation';
-import { catalog, clockTime, compact, createId, number } from '../model';
-import type { FlowDraft, FlowEdge, FlowNode, Log, NodeKind, WorkspaceFlow } from '../model';
+import {
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  Check,
+  Cloud,
+  Download,
+  Ellipsis,
+  Hand,
+  Maximize,
+  MousePointer2,
+  Plus,
+  Redo2,
+  Search,
+  Settings2,
+  SlidersHorizontal,
+  Undo2,
+  Workflow,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import ProcessingRulesDialog from './ProcessingRulesDialog';
+import SourceScopeDialog, { type SourceScope } from './SourceScopeDialog';
+import { CanvasActions, ConnectorIcon, DataFlowEdge, ProcessorNode } from './FlowElements';
+import { connectionLocation, type DataConnection } from '../api';
+import { sourceScopeError, isFileKind, catalog, clockTime, createId } from '../model';
+import type { FlowEdge, FlowNode, Log, NodeKind, WorkspaceFlow } from '../model';
 
 const nodeTypes = { processor: ProcessorNode };
 const edgeTypes = { dataflow: DataFlowEdge };
-const canvasPadding = {top:'70px',bottom:'95px',left:'35px',right:'35px'} as const;
+const canvasPadding = { top: '70px', bottom: '95px', left: '35px', right: '35px' } as const;
+
+type NodeChoice = {
+  id: string;
+  kind: NodeKind;
+  name: string;
+  category: string;
+  description: string;
+  subtitle: string;
+  connection?: DataConnection;
+};
 
 type Modal = 'help' | 'settings' | null;
-type Snapshot = {nodes: FlowNode[]; edges: FlowEdge[]; name: string};
+type Snapshot = { nodes: FlowNode[]; edges: FlowEdge[]; name: string };
 
-export default function FlowEditor({flow, initialNodeId, onBack, onDraft, onSave, onVersions}: {
-  flow: WorkspaceFlow; initialNodeId?: string; onBack: () => void;
-  onDraft: (id: string, draft: FlowDraft) => void;
-  onSave: (id: string, draft: FlowDraft) => void;
-  onVersions: () => void;
+import {
+  send,
+  message,
+  exportGraph,
+  type FlowView,
+  type Summary,
+  type Report,
+  type VersionView,
+} from '../api';
+import { layout, problems, graphOf } from '../graph';
+import Dialog from './Dialog';
+import History from './History';
+import Inspector from './Inspector';
+import Operations, { Results } from './Operations';
+
+export default function FlowEditor({
+  flow,
+  connections,
+  onConnection,
+  onBack,
+  summary,
+  refresh,
+}: {
+  flow: WorkspaceFlow;
+  connections: DataConnection[];
+  onConnection: () => void;
+  onBack: () => void;
+  summary?: Summary;
+  refresh: () => void;
 }) {
-  const [nodes,setNodes,onNodesChange] = useNodesState<FlowNode>(flow.nodes.map(node=>({...node,selected:node.id===initialNodeId})));
-  const [edges,setEdges,onEdgesChange] = useEdgesState<FlowEdge>(flow.edges);
-  const [flowName,setFlowName] = useState(flow.name);
-  const [running,setRunning] = useState(flow.running);
-  const [selectedId,setSelectedId] = useState<string|null>(initialNodeId || null);
-  const [selectedEdgeId,setSelectedEdgeId] = useState<string|null>(null);
-  const [modal,setModal] = useState<Modal>(null);
-  const [libraryOpen,setLibraryOpen] = useState(false);
-  const [updatedAt,setUpdatedAt] = useState(flow.updatedAt);
-  const [monitorTab,setMonitorTab] = useState('overview');
-  const [monitorOpen,setMonitorOpen] = useState(true);
-  const [dirty,setDirty] = useState(flow.dirty);
-  const [toast,setToast] = useState('');
-  const [savedAt,setSavedAt] = useState(flow.savedAt);
-  const [librarySearch,setLibrarySearch] = useState('');
-  const [libraryCategory,setLibraryCategory] = useState('全部组件');
-  const [menu,setMenu] = useState(false);
-  const [panMode,setPanMode] = useState(false);
-  const [zoom,setZoom] = useState(1);
-  const [elapsed,setElapsed] = useState(flow.elapsed);
-  const [tick,setTick] = useState(0);
-  const [simulationSpeed,setSimulationSpeed] = useState(1);
-  const [showMinimap,setShowMinimap] = useState(true);
-  const [past,setPast] = useState<Snapshot[]>([]);
-  const [future,setFuture] = useState<Snapshot[]>([]);
-  const [logs,setLogs] = useState<Log[]>(flow.logs);
-  const {fitView,zoomIn,zoomOut,screenToFlowPosition,setCenter,getZoom} = useReactFlow<FlowNode,FlowEdge>();
+  const key = 'tapflow:draft:' + flow.id;
+  const [initial] = useState(() => {
+    try {
+      const draft = JSON.parse(localStorage.getItem(key) || 'null');
+      if (draft && draft.expectedUpdatedAt === flow.updatedAt)
+        return { ...flow, ...draft.graphDefinition, name: draft.name, dirty: true };
+    } catch {
+      /* storage unavailable */
+    }
+    return flow;
+  });
+  const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>(initial.nodes);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<FlowEdge>(initial.edges);
+  const [flowName, setFlowName] = useState(initial.name);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [modal, setModal] = useState<Modal>(null);
+  const [pendingSource, setPendingSource] = useState<{
+    item: NodeChoice;
+    position?: { x: number; y: number };
+  } | null>(null);
+  const [nodeDialog, setNodeDialog] = useState<'rules' | 'scope' | null>(null);
+  const [libraryOpen, setLibraryOpen] = useState(window.innerWidth > 1050);
+  const [dirty, setDirty] = useState(initial.dirty);
+  const [toast, setToast] = useState('');
+  const [savedAt, setSavedAt] = useState(flow.savedAt);
+  const [librarySearch, setLibrarySearch] = useState('');
+  const [libraryCategory, setLibraryCategory] = useState('全部组件');
+  const [menu, setMenu] = useState(false);
+  const [panMode, setPanMode] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [showMinimap, setShowMinimap] = useState(true);
+  const [past, setPast] = useState<Snapshot[]>([]);
+  const [future, setFuture] = useState<Snapshot[]>([]);
+  const [logs, setLogs] = useState<Log[]>(flow.logs);
+  const { fitView, zoomIn, zoomOut, screenToFlowPosition, setCenter, getZoom } = useReactFlow<
+    FlowNode,
+    FlowEdge
+  >();
   const canvasRef = useRef<HTMLDivElement>(null);
   const modalRef = useRef<HTMLElement>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const selected = nodes.find(n=>n.id===selectedId);
-  const selectedEdge = edges.find(e=>e.id===selectedEdgeId);
-  const notify = useCallback((message:string)=>{setToast(message);clearTimeout(toastTimer.current);toastTimer.current=setTimeout(()=>setToast(''),3200);},[]);
-  const log = useCallback((message:string, source='流程引擎', level:Log['level']='info')=>setLogs(old=>[{time:clockTime(),message,source,level},...old].slice(0,100)),[]);
-  const remember = useCallback(()=>{setPast(old=>[...old,{nodes:structuredClone(nodes),edges:structuredClone(edges),name:flowName}].slice(-25));setFuture([]);setDirty(true);setUpdatedAt(new Date().toISOString());},[nodes,edges,flowName]);
+  const selected = nodes.find((n) => n.id === selectedId);
+  const selectedEdge = edges.find((e) => e.id === selectedEdgeId);
+  const notify = useCallback((message: string) => {
+    setToast(message);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(''), 3200);
+  }, []);
+  const log = useCallback(
+    (message: string, source = '流程引擎', level: Log['level'] = 'info') =>
+      setLogs((old) => [{ time: clockTime(), message, source, level }, ...old].slice(0, 100)),
+    [],
+  );
+  const remember = useCallback(() => {
+    setPast((old) =>
+      [...old, { nodes: structuredClone(nodes), edges: structuredClone(edges), name: flowName }].slice(
+        -25,
+      ),
+    );
+    setFuture([]);
+    setDirty(true);
+  }, [nodes, edges, flowName]);
 
-  useEffect(()=>{
-    onDraft(flow.id,{name:flowName,nodes,edges,running,elapsed,logs,dirty,savedAt,updatedAt});
-  },[flow.id,flowName,nodes,edges,running,elapsed,logs,dirty,savedAt,updatedAt,onDraft]);
+  const [panel, setPanel] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [publishForm, setPublishForm] = useState<{ run: boolean; existing?: string }>();
+  const [note, setNote] = useState<string>();
+  const [history, setHistory] = useState(false);
+  const [report, setReport] = useState<Report>();
+  const [reportSource, setReportSource] = useState('');
+  const [reportFocus, setReportFocus] = useState<string | null>(null);
+  const [inspector, setInspector] = useState(window.innerWidth > 1150);
+  const [context, setContext] = useState<{ x: number; y: number }>();
+  const [insert, setInsert] = useState<FlowEdge>();
+  const [from, setFrom] = useState('');
+  const [width, setWidth] = useState(310);
+  const [height, setHeight] = useState(280);
+  const [search, setSearch] = useState('');
+  const [version, setVersion] = useState<number>();
+  const [guides, setGuides] = useState<{ x?: number; y?: number }>({});
+  const [storageWarning, setStorageWarning] = useState('');
+  const { flowToScreenPosition } = useReactFlow();
+  const stamp = useRef(flow.updatedAt);
+  const latest = useRef('');
+  const pending = useRef(Promise.resolve());
+  const path = '/flows/' + flow.id;
 
-  useEffect(()=>{
-    if(!running)return;
-    const interval=setInterval(()=>{
-      setElapsed(v=>v+1);setTick(v=>v+1);
-      setEdges(current=>advanceEdges(nodes,current,simulationSpeed));
-    },1000);
-    return ()=>clearInterval(interval);
-  },[running,nodes,setEdges,simulationSpeed]);
-  useEffect(()=>()=>clearTimeout(toastTimer.current),[]);
-  useEffect(()=>{
-    if(!modal)return;
-    const previous=document.activeElement as HTMLElement|null;
-    const dialog=modalRef.current;
-    const focusables=()=>dialog?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),[tabindex="0"]');
-    const timer=setTimeout(()=>{if(!dialog?.contains(document.activeElement))focusables()?.[0]?.focus();},0);
-    const trap=(event:KeyboardEvent)=>{
-      if(event.key!=='Tab')return;
-      const items=focusables();if(!items?.length)return;
-      const first=items[0],last=items[items.length-1];
-      if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}
-      if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
+  const issues = problems(nodes, edges, connections);
+  const graph = graphOf(nodes, edges);
+  const content = JSON.stringify({ name: flowName, graphDefinition: graph });
+  latest.current = content;
+  const snapshot = useRef(content);
+  const saveDraft = useCallback(
+    (data: string, versionNote?: string) => {
+      const task = pending.current.then(async () => {
+        const body = { ...JSON.parse(data), expectedUpdatedAt: stamp.current, note: versionNote };
+        if (!body.name.trim()) throw Error('请填写流程名称');
+        setSaving(true);
+        try {
+          const result =
+            versionNote === undefined
+              ? { flow: await send<FlowView>(path, body, 'PUT'), version: undefined }
+              : await send<{ flow: FlowView; version: VersionView }>(path + '/snapshot', body);
+          stamp.current = result.flow.updatedAt;
+          snapshot.current = data;
+          setSavedAt(stamp.current);
+          if (result.version) {
+            setVersion(result.version.revision);
+            log('已保存 v' + result.version.revision, '版本记录', 'success');
+            notify('已保存版本 v' + result.version.revision);
+          }
+          setError('');
+          if (data === latest.current) setDirty(false);
+          try {
+            const cached = JSON.parse(localStorage.getItem(key) || 'null');
+            if (cached && cached.expectedUpdatedAt === body.expectedUpdatedAt) {
+              if (
+                data === latest.current &&
+                JSON.stringify({ name: cached.name, graphDefinition: cached.graphDefinition }) === data
+              )
+                localStorage.removeItem(key);
+              else if (
+                JSON.stringify({ name: cached.name, graphDefinition: cached.graphDefinition }) ===
+                latest.current
+              )
+                localStorage.setItem(
+                  key,
+                  JSON.stringify({ ...cached, expectedUpdatedAt: stamp.current }),
+                );
+            }
+          } catch {
+            setStorageWarning('浏览器无法保存恢复副本');
+          }
+          return result.version;
+        } finally {
+          setSaving(false);
+        }
+      });
+      pending.current = task.then(
+        () => {},
+        (e) => setError(message(e)),
+      );
+      return task;
+    },
+    [key, path, notify, log],
+  );
+  useEffect(() => {
+    try {
+      if (initial.dirty) notify('已恢复本地草稿');
+      else if (localStorage.getItem(key)) setStorageWarning('本机有较早的草稿，服务端内容已更新');
+    } catch {
+      setStorageWarning('浏览器无法保存恢复副本');
+    }
+  }, [initial, notify, key]);
+  useEffect(() => {
+    if (!dirty) return;
+    try {
+      localStorage.setItem(
+        key,
+        JSON.stringify({ ...JSON.parse(content), expectedUpdatedAt: stamp.current }),
+      );
+    } catch {
+      setStorageWarning('浏览器无法保存恢复副本');
+    }
+    let delay = 2;
+    try {
+      delay = Number(localStorage.getItem('delay') || 2);
+    } catch {
+      /* default interval */
+    }
+    const timer = setTimeout(() => {
+      saveDraft(content).catch(() => {});
+    }, delay * 1000);
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = true;
     };
-    dialog?.addEventListener('keydown',trap);
-    return ()=>{clearTimeout(timer);dialog?.removeEventListener('keydown',trap);previous?.focus();};
-  },[modal]);
-  useEffect(()=>{if(selectedId&&!nodes.some(n=>n.id===selectedId))setSelectedId(null);},[nodes,selectedId]);
+    window.addEventListener('beforeunload', warn);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('beforeunload', warn);
+    };
+  }, [dirty, content, key, saveDraft]);
+  const save = useCallback(() => setNote(''), []);
+  async function flush() {
+    await pending.current;
+    if (dirty || snapshot.current !== latest.current) await saveDraft(latest.current);
+  }
+  async function leave() {
+    try {
+      await flush();
+      onBack();
+    } catch {
+      if (confirm('保存失败，仅保留本地恢复副本并返回？')) onBack();
+    }
+  }
+  async function showVersions() {
+    try {
+      await flush();
+      setHistory(true);
+    } catch {
+      /* inline error */
+    }
+  }
+  function focus(id: string) {
+    const n = nodes.find((n) => n.id === id);
+    if (!n) {
+      setError('当前草稿中找不到该节点');
+      return;
+    }
+    setSelectedId(id);
+    setSelectedEdgeId(null);
+    setInspector(true);
+    if (innerWidth <= 1050) setLibraryOpen(false);
+    setCenter(n.position.x + 110, n.position.y + 75, { duration: 250, zoom: 1 });
+  }
+  async function inspect(preview = false) {
+    setPanel(preview ? '数据预览' : '配置检查');
+    setReport(undefined);
+    setReportSource(content);
+    setReportFocus(selectedId);
+    if (!preview && issues.length) return;
+    setBusy(true);
+    try {
+      const result = await send<Report>(
+        '/inspect/' + (preview ? 'preview?focus=' + encodeURIComponent(selectedId || '') : 'validate'),
+        graph,
+      );
+      setReport(result);
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function publish(run = false, existing?: string) {
+    if (!existing && issues.length) {
+      setReport(undefined);
+      setPanel('配置检查');
+      return;
+    }
+    setHistory(false);
+    setPublishForm({ run, existing });
+  }
+  async function confirmPublish(minutes: string) {
+    if (!publishForm) return;
+    const { run, existing } = publishForm;
+    setPublishForm(undefined);
+    if (!/^\d+$/.test(minutes) || Number(minutes) > 525600) {
+      setError('调度间隔应为 0 到 525600 分钟');
+      return;
+    }
+    setBusy(true);
+    setHistory(false);
+    setError('');
+    try {
+      const id = existing || (await saveDraft(content, '发布快照'))?.id;
+      const result = await send<Report>(
+        path + '/publish?version=' + id + '&minutes=' + minutes + '&start=' + run,
+      );
+      setReport(result);
+      setReportSource(content);
+      if (result.error) {
+        setPanel('配置检查');
+        return;
+      }
+      if (run) {
+        setPanel('运行日志');
+      }
+      notify(run ? '已加入执行队列' : '已发布');
+      refresh();
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function resize(axis: 'x' | 'y') {
+    const update = (event: PointerEvent) =>
+      axis === 'x'
+        ? setWidth(Math.max(250, Math.min(innerWidth * 0.55, innerWidth - event.clientX)))
+        : setHeight(Math.max(120, Math.min(innerHeight * 0.65, innerHeight - event.clientY)));
+    window.addEventListener('pointermove', update);
+    window.addEventListener('pointerup', () => window.removeEventListener('pointermove', update), {
+      once: true,
+    });
+  }
+  function duplicate() {
+    const group = selected?.selected
+      ? nodes.filter((n) => n.selected)
+      : selected
+        ? [selected]
+        : nodes.filter((n) => n.selected);
+    if (!group.length) return;
+    remember();
+    const ids = new Map(group.map((n) => [n.id, createId('node')]));
+    setNodes((ns) => [
+      ...ns.map((n) => ({ ...n, selected: false })),
+      ...group.map((n) => ({
+        ...n,
+        id: ids.get(n.id)!,
+        selected: true,
+        position: { x: n.position.x + 40, y: n.position.y + 200 },
+        data: { ...n.data, label: n.data.label + ' 副本' },
+      })),
+    ]);
+    setEdges((es) => [
+      ...es,
+      ...es
+        .filter((e) => ids.has(e.source) && ids.has(e.target))
+        .map((e) => ({ ...e, id: createId(), source: ids.get(e.source)!, target: ids.get(e.target)! })),
+    ]);
+    setSelectedId(ids.get(group[0].id)!);
+  }
+  function align() {
+    remember();
+    setNodes(layout(nodes, edges));
+    setTimeout(() => fitView({ padding: canvasPadding, maxZoom: 1, duration: 250 }), 50);
+  }
+  function chooseInsert(edge?: FlowEdge, source = '') {
+    setInsert(edge);
+    setFrom(source);
+    setLibraryCategory(edge ? '数据处理' : '全部组件');
+    setLibrarySearch('');
+    setLibraryOpen(true);
+  }
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
+  useEffect(() => {
+    if (!modal) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const dialog = modalRef.current;
+    const focusables = () =>
+      dialog?.querySelectorAll<HTMLElement>(
+        'button:not(:disabled),input:not(:disabled),select:not(:disabled),[tabindex="0"]',
+      );
+    const timer = setTimeout(() => {
+      if (!dialog?.contains(document.activeElement)) focusables()?.[0]?.focus();
+    }, 0);
+    const trap = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return;
+      const items = focusables();
+      if (!items?.length) return;
+      const first = items[0],
+        last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      }
+      if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    dialog?.addEventListener('keydown', trap);
+    return () => {
+      clearTimeout(timer);
+      dialog?.removeEventListener('keydown', trap);
+      previous?.focus();
+    };
+  }, [modal]);
+  useEffect(() => {
+    if (selectedId && !nodes.some((n) => n.id === selectedId)) setSelectedId(null);
+  }, [nodes, selectedId]);
 
-  const save = useCallback(()=>{
-    const date=new Date().toISOString();
-    const nextLogs=[{time:clockTime(),message:'流程配置已保存，新版本已生成',source:'工作空间',level:'success' as const},...logs].slice(0,100);
-    onSave(flow.id,{name:flowName,nodes,edges,running,elapsed,logs:nextLogs,dirty:false,savedAt:date,updatedAt:date});
-    setSavedAt(date);setUpdatedAt(date);setDirty(false);setLogs(nextLogs);notify('流程已保存，版本记录已更新');
-  },[flow.id,nodes,edges,flowName,running,elapsed,logs,onSave,notify]);
-  useEffect(()=>{const handler=(event:KeyboardEvent)=>{if((event.metaKey||event.ctrlKey)&&event.key==='s'){event.preventDefault();save();}if(event.key==='Escape'){setModal(null);setMenu(false);setLibraryOpen(false);}};window.addEventListener('keydown',handler);return ()=>window.removeEventListener('keydown',handler);},[save]);
-  const undo = ()=>{const snap=past.at(-1);if(!snap)return;setFuture(f=>[...f,{nodes,edges,name:flowName}]);setPast(p=>p.slice(0,-1));setNodes(snap.nodes);setEdges(snap.edges);setFlowName(snap.name);setDirty(true);};
-  const redo = ()=>{const snap=future.at(-1);if(!snap)return;setPast(p=>[...p,{nodes,edges,name:flowName}]);setFuture(f=>f.slice(0,-1));setNodes(snap.nodes);setEdges(snap.edges);setFlowName(snap.name);setDirty(true);};
-  const handleNodesChange = (changes:NodeChange<FlowNode>[])=>{if(changes.some(c=>c.type==='remove'))remember();if(changes.some(c=>c.type==='position'&&c.dragging))setDirty(true);onNodesChange(changes);};
-  const handleEdgesChange = (changes:EdgeChange<FlowEdge>[])=>{if(changes.some(c=>c.type==='remove'))remember();onEdgesChange(changes);};
-  const validConnection = (connection:Connection|FlowEdge)=>{
-    if(connection.source===connection.target||edges.some(e=>e.source===connection.source&&e.target===connection.target))return false;
-    const target=nodes.find(n=>n.id===connection.target);if(!target)return false;
-    const visited=new Set<string>();
-    const cycle=(node:FlowNode):boolean=>{if(node.id===connection.source)return true;if(visited.has(node.id))return false;visited.add(node.id);return getOutgoers(node,nodes,edges).some(cycle);};
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === 's') {
+        event.preventDefault();
+        if (!document.querySelector('[aria-modal="true"]')) save();
+      }
+      if (event.key === 'Escape') {
+        setModal(null);
+        setMenu(false);
+        setContext(undefined);
+        setFrom('');
+        setInsert(undefined);
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [save]);
+  const undo = () => {
+    const snap = past.at(-1);
+    if (!snap) return;
+    setFuture((f) => [...f, { nodes, edges, name: flowName }]);
+    setPast((p) => p.slice(0, -1));
+    setNodes(snap.nodes);
+    setEdges(snap.edges);
+    setFlowName(snap.name);
+    setDirty(true);
+  };
+  const redo = () => {
+    const snap = future.at(-1);
+    if (!snap) return;
+    setPast((p) => [...p, { nodes, edges, name: flowName }]);
+    setFuture((f) => f.slice(0, -1));
+    setNodes(snap.nodes);
+    setEdges(snap.edges);
+    setFlowName(snap.name);
+    setDirty(true);
+  };
+  const handleNodesChange = (changes: NodeChange<FlowNode>[]) => {
+    if (changes.some((c) => c.type === 'remove')) remember();
+    if (changes.some((c) => c.type === 'position')) setDirty(true);
+    onNodesChange(changes);
+  };
+  const handleEdgesChange = (changes: EdgeChange<FlowEdge>[]) => {
+    if (changes.some((c) => c.type === 'remove')) remember();
+    onEdgesChange(changes);
+  };
+  const validConnection = (connection: Connection | FlowEdge) => {
+    if (
+      connection.source === connection.target ||
+      edges.some((e) => e.source === connection.source && e.target === connection.target)
+    )
+      return false;
+    const target = nodes.find((n) => n.id === connection.target);
+    if (!target) return false;
+    const visited = new Set<string>();
+    const cycle = (node: FlowNode): boolean => {
+      if (node.id === connection.source) return true;
+      if (visited.has(node.id)) return false;
+      visited.add(node.id);
+      return getOutgoers(node, nodes, edges).some(cycle);
+    };
     return !cycle(target);
   };
-  const connect = (connection:Connection)=>{remember();setEdges(es=>addEdge({...connection,type:'dataflow',data:{total:0,rate:0,running,label:'数据传输'}},es));log('已创建新的节点连接','编排画布');};
-  const addNode = (kind:NodeKind, position?:{x:number;y:number})=>{
-    const item=catalog.find(c=>c.kind===kind);
-    if(!item)return;
-    const box=canvasRef.current?.getBoundingClientRect();
-    const center=box?screenToFlowPosition({x:box.x+box.width/2,y:box.y+box.height/2}):{x:210,y:180};
-    const location=position || {x:center.x-113,y:center.y-78};
-    if(!position){
-      for(let i=0;i<20 && nodes.some(n=>Math.abs(n.position.x-location.x)<230 && Math.abs(n.position.y-location.y)<170);i++){
-        location.x+=45;location.y+=95;
+  const connect = (connection: Connection) => {
+    const source = nodes.find((n) => n.id === connection.source);
+    if (source && sourceScopeError(source.data)) {
+      setSelectedId(source.id);
+      setSelectedEdgeId(null);
+      setNodeDialog('scope');
+      return;
+    }
+    remember();
+    setEdges((es) => addEdge({ ...connection, type: 'dataflow', data: { label: '数据传输' } }, es));
+    log('已创建新的节点连接', '编排画布');
+  };
+  const addNode = (item: NodeChoice, position?: { x: number; y: number }, scope?: SourceScope) => {
+    if (item.category === '数据源' && !scope) {
+      setPendingSource({ item, position });
+      return;
+    }
+    const { kind, connection } = item;
+    const box = canvasRef.current?.getBoundingClientRect();
+    const center = box
+      ? screenToFlowPosition({ x: box.x + box.width / 2, y: box.y + box.height / 2 })
+      : { x: 210, y: 180 };
+    const left = nodes.find((n) => n.id === (insert?.source || from));
+    const location = left
+      ? { x: left.position.x + 320, y: left.position.y }
+      : position || { x: center.x - 113, y: center.y - 78 };
+    if (!position && !left) {
+      for (
+        let i = 0;
+        i < 20 &&
+        nodes.some(
+          (n) => Math.abs(n.position.x - location.x) < 230 && Math.abs(n.position.y - location.y) < 170,
+        );
+        i++
+      ) {
+        location.x += 45;
+        location.y += 95;
       }
     }
-    const id=createId(kind);
+    const id = createId(kind);
     remember();
-    setNodes(ns=>[...ns.map(n=>({...n,selected:false})),{id,type:'processor',selected:true,position:location,data:{kind,label:item.name,subtitle:item.subtitle,category:item.category,table:'',batch:1000,enabled:true}}]);
-    setSelectedId(id);setSelectedEdgeId(null);setLibraryOpen(false);setPanMode(false);
-    if(!position)setCenter(location.x+113,location.y+78,{zoom:Math.max(.8,getZoom()),duration:300});
-    notify(`已添加 ${item.name}，拖动端口可连接节点`);log(`添加节点：${item.name}`,'编排画布');
+    setNodes((ns) => [
+      ...ns.map((n) => ({ ...n, selected: false })),
+      {
+        id,
+        type: 'processor',
+        selected: true,
+        position: location,
+        data: {
+          kind,
+          fileFormat: isFileKind(kind) ? 'CSV' : undefined,
+          connectionId: connection?.id,
+          label: item.name,
+          subtitle: item.subtitle,
+          category: item.category,
+          table: '',
+          batch: 1000,
+          enabled: true,
+          ...scope,
+        },
+      },
+    ]);
+    if (left) {
+      const link = (source: string, target: string): FlowEdge => ({
+        id: createId(),
+        source,
+        target,
+        type: 'dataflow',
+        data: { label: '数据传输' },
+      });
+      const next = [...edges.filter((e) => e.id !== insert?.id), link(left.id, id)];
+      if (insert) next.push(link(id, insert.target));
+      setEdges(next);
+      setNodes((ns) => layout(ns, next));
+      setInsert(undefined);
+      setFrom('');
+      setTimeout(() => fitView({ padding: canvasPadding, maxZoom: 1 }), 60);
+    }
+    setSelectedId(id);
+    setSelectedEdgeId(null);
+    setInspector(true);
+    if (innerWidth <= 1050) setLibraryOpen(false);
+    setPanMode(false);
+    if (!position && !left)
+      setCenter(location.x + 113, location.y + 78, { zoom: Math.max(0.8, getZoom()), duration: 300 });
+    notify(`已添加 ${item.name}，拖动端口可连接节点`);
+    log(`添加节点：${item.name}`, '编排画布');
   };
-  const updateNode = (data:Partial<FlowNode['data']>)=>{remember();setNodes(ns=>ns.map(n=>n.id===selectedId?{...n,data:{...n.data,...data}}:n));};
-  const deleteSelection = ()=>{remember();if(selectedId){setNodes(ns=>ns.filter(n=>n.id!==selectedId));setEdges(es=>es.filter(e=>e.source!==selectedId&&e.target!==selectedId));log(`已删除节点：${selected?.data.label}`,'编排画布');setSelectedId(null);}else if(selectedEdgeId){setEdges(es=>es.filter(e=>e.id!==selectedEdgeId));setSelectedEdgeId(null);}notify('已删除，可通过撤销恢复');};
-  const toggleRun=()=>{if(!running&&(nodes.length===0||edges.length===0)){notify('请先添加节点并连接数据流');return;}setRunning(!running);log(running?'流程已暂停，数据传输已停止':'流程已启动，恢复模拟数据传输','调度服务',running?'warning':'success');notify(running?'流程已暂停':'流程已开始模拟运行');};
-  const exportFlow=()=>{const blob=new Blob([JSON.stringify({version:1,name:flowName,nodes,edges},null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`${flowName}.json`;a.click();URL.revokeObjectURL(url);setMenu(false);notify('流程定义已导出');};
-
-
-  const shownEdges=edges.map(e=>({...e,data:{...e.data!,running:running&&(e.data?.rate||0)>0&&!!nodes.find(n=>n.id===e.source)?.data.enabled&&!!nodes.find(n=>n.id===e.target)?.data.enabled}}));
-  const shownNodes=nodes.map(n=>({...n,data:{...n.data,running,rate:shownEdges.filter(e=>e.source===n.id||e.target===n.id).reduce((max,e)=>Math.max(max,e.data?.running?(e.data?.rate||0):0),0)}}));
-  const sourceIds=nodes.filter(n=>n.data.category==='数据源').map(n=>n.id);
-  const sinkIds=nodes.filter(n=>n.data.category==='数据目标').map(n=>n.id);
-  const inputEdges=shownEdges.filter(e=>sourceIds.includes(e.source));
-  const total=inputEdges.reduce((a,e)=>a+(e.data?.total||0),0);
-  const output=shownEdges.filter(e=>sinkIds.includes(e.target)).reduce((a,e)=>a+(e.data?.total||0),0);
-  const rate=inputEdges.reduce((a,e)=>a+(e.data?.running?e.data.rate:0),0);
-  const enabledNodes=nodes.filter(n=>n.data.enabled).length;
-  const duration=`${String(Math.floor(elapsed/3600)).padStart(2,'0')}:${String(Math.floor(elapsed/60)%60).padStart(2,'0')}:${String(elapsed%60).padStart(2,'0')}`;
-  const filteredCatalog=catalog.filter(c=>(libraryCategory==='全部组件'||c.category===libraryCategory)&&`${c.name}${c.description}`.toLowerCase().includes(librarySearch.toLowerCase()));
-
-  return <div className="flow-detail">
-      <div className="detail-backbar"><button onClick={onBack}><ArrowLeft size={14}/>返回数据流列表</button><span>数据流 / {flowName}</span></div>
-      <section className="page-heading"><div className="page-title-row"><div className="page-symbol"><Workflow size={24}/></div><div><div className="title-line"><h1>{flowName}</h1><span className={`status-badge ${running?'':'paused'}`}><i/>{running?'运行中':'已暂停'}</span></div><p>连接业务数据，实时清洗转换，持续驱动数据洞察。</p></div></div><div className="page-buttons"><button className="button button-light" onClick={save}><Cloud size={16}/>{dirty?'保存更改':'保存流程'}</button><button className={`button ${running?'button-dark':'button-primary'}`} onClick={toggleRun}>{running?<Pause size={15} fill="currentColor"/>:<Play size={15} fill="currentColor"/>}{running?'暂停运行':'启动流程'}</button><div className="menu-wrap"><button className="button square" title="更多操作" onClick={()=>setMenu(v=>!v)}><Ellipsis size={19}/></button>{menu&&<div className="dropdown"><button onClick={exportFlow}><Download size={15}/>导出流程 JSON</button><button onClick={onVersions}><GitBranch size={15}/>查看版本记录</button><button onClick={()=>{setMenu(false);setModal('settings');}}><Settings2 size={15}/>画布设置</button><button onClick={()=>{setMenu(false);setModal('help');}}><BookOpen size={15}/>操作指南</button></div>}</div></div></section>
-      <div className="tabbar"><div className="tabs"><button className="active"><GitBranch size={16}/>流程编排</button><button onClick={onVersions}><Clock3 size={16}/>版本记录</button></div><div className="save-state"><CheckCheck size={14}/>{dirty?'草稿已暂存 · 待保存版本':savedAt?`保存于 ${new Date(savedAt).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}`:'示例流程已就绪'}<span className="version-tag">实时同步</span></div></div>
-      <div className="editor-workspace">
-        <div className="canvas" ref={canvasRef}>
-          <div className="canvas-top"><div className="canvas-label"><span className="live-indicator"/>LIVE CANVAS<span className="canvas-label-divider"/>{nodes.length} 个节点<span>·</span>{edges.length} 条连接</div><button className="button add-node" onClick={()=>{setLibrarySearch('');setLibraryCategory('全部组件');setLibraryOpen(v=>!v);}}><Plus size={15}/>添加节点</button></div>
-          <ReactFlow nodes={shownNodes} edges={shownEdges} onNodesChange={handleNodesChange} onEdgesChange={handleEdgesChange} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onConnect={connect} isValidConnection={validConnection} onNodeClick={(_,node)=>{setSelectedId(node.id);setSelectedEdgeId(null);}} onEdgeClick={(_,edge)=>{setSelectedEdgeId(edge.id);setSelectedId(null);}} onPaneClick={()=>{setSelectedId(null);setSelectedEdgeId(null);setMenu(false);}} onNodeDragStart={remember} fitView fitViewOptions={{padding:canvasPadding,minZoom:.3,maxZoom:1.1}} minZoom={.3} maxZoom={1.6} onMove={(_,viewport)=>setZoom(viewport.zoom)} panOnDrag={panMode?true:[1,2]} selectionOnDrag={!panMode} nodesDraggable={!panMode} deleteKeyCode={modal||libraryOpen?null:['Backspace','Delete']} onDragOver={e=>{e.preventDefault();e.dataTransfer.dropEffect='copy';}} onDrop={e=>{e.preventDefault();const kind=e.dataTransfer.getData('application/tapflow') as NodeKind;if(catalog.some(c=>c.kind===kind))addNode(kind,screenToFlowPosition({x:e.clientX,y:e.clientY}));}}>
-            <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="#d4d8de"/>
-            {showMinimap&&<MiniMap position="bottom-right" nodeColor={node=>({mysql:'#86acdd',kafka:'#b3a0d2',filter:'#8a9fbe',transform:'#d3b481',postgres:'#89a9d3',warehouse:'#d4bc76'}[node.data.kind as NodeKind])} maskColor="rgba(241,245,249,.72)" nodeStrokeWidth={0} pannable zoomable/>}
-          </ReactFlow>
-          {nodes.length===0&&<div className="empty-canvas"><span><Workflow size={34}/></span><h2>每一条数据流，从连接开始</h2><p>添加数据源、处理节点和目标，构建你的第一个数据流。</p><button className="button button-primary" onClick={()=>setLibraryOpen(true)}><Plus size={16}/>添加第一个节点</button></div>}
-          <div className="canvas-legend"><span><i className="legend-source"/>数据源</span><span><i className="legend-process"/>数据处理</span><span><i className="legend-target"/>数据目标</span><span className="legend-stream"><span>···➜</span>实时数据流</span></div>
-          <div className="canvas-tools"><button title="选择模式" className={!panMode?'selected':''} onClick={()=>setPanMode(false)}><MousePointer2 size={17}/></button><button title="拖动画布" className={panMode?'selected':''} onClick={()=>setPanMode(true)}><Hand size={17}/></button><i/><button title="撤销" onClick={undo} disabled={!past.length}><Undo2 size={16}/></button><button title="重做" onClick={redo} disabled={!future.length}><Redo2 size={16}/></button><i/><button title="缩小" onClick={()=>zoomOut()}><ZoomOut size={17}/></button><span className="zoom-value">{Math.round(zoom*100)}%</span><button title="放大" onClick={()=>zoomIn()}><ZoomIn size={17}/></button><i/><button title="适应画布" onClick={()=>fitView({padding:canvasPadding,duration:400})}><Maximize size={16}/></button></div>
-          {libraryOpen&&<section className="node-library" aria-label="节点组件库"><div className="node-library-heading"><div><strong>添加节点</strong><span>点击添加，或拖入画布</span></div><button title="关闭组件库" onClick={()=>setLibraryOpen(false)}><X size={16}/></button></div><div className="search-field"><Search size={14}/><input autoFocus aria-label="搜索节点" placeholder="搜索组件…" value={librarySearch} onChange={e=>setLibrarySearch(e.target.value)}/></div><div className="library-tabs">{['全部组件','数据源','数据处理','数据目标'].map(c=><button className={libraryCategory===c?'active':''} onClick={()=>setLibraryCategory(c)} key={c}>{c==='全部组件'?'全部':c}</button>)}</div><div className="node-library-list">{filteredCatalog.map(c=><button key={c.kind} className="library-node" draggable onDragStart={e=>{e.dataTransfer.setData('application/tapflow',c.kind);e.dataTransfer.effectAllowed='copy';}} onClick={()=>addNode(c.kind)}><ConnectorIcon kind={c.kind} size={19}/><span><strong>{c.name}</strong><small>{c.description}</small></span><Plus size={14}/></button>)}</div>{filteredCatalog.length===0&&<p className="empty-search">没有匹配的组件</p>}</section>}
-          <div className="canvas-hint">拖动节点编排 · 连接端口建立数据流</div>
-        </div>
-        <aside className="inspector">
-          <div className="inspector-header"><span><SlidersHorizontal size={16}/>{selected?'节点配置':selectedEdge?'连接详情':'流程概览'}</span>{(selected||selectedEdge)?<button title="关闭详情" onClick={()=>{setSelectedId(null);setSelectedEdgeId(null);}}><X size={16}/></button>:<span className="inspector-more"><Ellipsis size={17}/></span>}</div>
-          <div className="inspector-scroll">
-          {selected?<NodeInspector key={selected.id} node={selected} running={running} onUpdate={updateNode} onDelete={deleteSelection} onDuplicate={()=>{remember();const id=createId('node');setNodes(ns=>[...ns,{...selected,id,position:{x:selected.position.x+40,y:selected.position.y+180},data:{...selected.data,label:`${selected.data.label} 副本`}}]);setSelectedId(id);notify('节点已复制');}}/>:selectedEdge?<><div className="overview-identity"><span className="overview-icon"><ArrowRight size={24}/></span><h3>数据传输连接</h3><p>{nodes.find(n=>n.id===selectedEdge.source)?.data.label}<br/>↓<br/>{nodes.find(n=>n.id===selectedEdge.target)?.data.label}</p></div><div className="inspector-section"><h4>实时传输指标<span>模拟</span></h4><div className="detail-row"><span>累计传输</span><strong>{number(selectedEdge.data?.total||0)} 条</strong></div><div className="detail-row"><span>当前速率</span><strong>{running?number(selectedEdge.data?.rate||0):0} 条/s</strong></div><div className="detail-row"><span>传输状态</span><span className="green-text">{shownEdges.find(e=>e.id===selectedEdgeId)?.data?.running?'传输中':'已暂停'}</span></div></div><div className="inspector-section"><p className="field-hint">连线上的光点表示传输方向，数字展示已累计传输的记录数量。</p><button className="button danger-outline full-width" onClick={deleteSelection}><Trash2 size={14}/>删除连接</button></div></>:<>
-            <div className="overview-identity"><span className="overview-icon"><Workflow size={26}/></span><h3>{flowName}</h3><p>将分散的数据，连接成业务价值</p><span className="tag-outline"><Radio size={11}/>实时同步</span></div>
-            <div className="inspector-section"><h4>基本信息</h4><div className="detail-row"><span>流程 ID</span><code title={flow.id}>{flow.id.length>21?`${flow.id.slice(0,18)}…`:flow.id}</code></div><div className="detail-row"><span>运行模式</span><strong>流式处理 <Zap size={11}/></strong></div><div className="detail-row"><span>创建者</span><strong><span className="tiny-avatar">L</span>Local workspace</strong></div><div className="detail-row"><span>最近保存</span><strong>{savedAt?new Date(savedAt).toLocaleDateString('zh-CN'):'尚未保存'}</strong></div></div>
-            <div className="inspector-section"><h4>节点分布<span>{nodes.length} 个节点</span></h4><div className="distribution-bar">{['数据源','数据处理','数据目标'].map((cat,i)=><span key={cat} className={`segment-${i}`} style={{flex:nodes.filter(n=>n.data.category===cat).length||.001}}/>)}</div>{['数据源','数据处理','数据目标'].map((cat,i)=><div className="detail-row distribution-row" key={cat}><span><i className={`distribution-dot segment-${i}`}/>{cat}</span><strong>{nodes.filter(n=>n.data.category===cat).length}<small>个</small></strong></div>)}</div>
-            <div className="inspector-section health-section"><h4>运行健康度<span className="green-text"><ShieldCheck size={12}/>正常</span></h4><div className="health-metric"><strong>{running?enabledNodes:0}<small> / {nodes.length}</small></strong><span>活跃节点</span><Sparkline/></div><div className="health-note"><Check size={13}/>{running?'所有已启用节点正在模拟运行':'流程已暂停，可随时恢复运行'}</div></div>
-            <div className="inspector-tip"><MousePointer2 size={17}/><p>点击画布中的节点，<br/>查看配置与运行详情。</p></div>
-          </>}
+  const updateNode = (data: Partial<FlowNode['data']>) => {
+    remember();
+    setNodes((ns) => ns.map((n) => (n.id === selectedId ? { ...n, data: { ...n.data, ...data } } : n)));
+  };
+  const deleteSelection = () => {
+    remember();
+    if (selectedId) {
+      setNodes((ns) => ns.filter((n) => n.id !== selectedId));
+      setEdges((es) => es.filter((e) => e.source !== selectedId && e.target !== selectedId));
+      log(`已删除节点：${selected?.data.label}`, '编排画布');
+      setSelectedId(null);
+    } else if (selectedEdgeId) {
+      setEdges((es) => es.filter((e) => e.id !== selectedEdgeId));
+      setSelectedEdgeId(null);
+    }
+    notify('已删除，可通过撤销恢复');
+  };
+  const nodeChoices: NodeChoice[] = [
+    ...connections.flatMap((connection) => {
+      const connector = catalog.find((item) => item.kind === connection.kind)!;
+      return ['数据源', '数据目标'].map((category) => ({
+        id: `${connection.id}:${category}`,
+        kind: connection.kind,
+        name: connection.name,
+        category,
+        subtitle: `${connector.name} · ${category}`,
+        description: `${category} · ${connector.name} · ${connectionLocation(connection)}`,
+        connection,
+      }));
+    }),
+    ...catalog
+      .filter((item) => item.category === '数据处理')
+      .map((item) => ({ ...item, id: item.kind })),
+  ];
+  const filteredCatalog = nodeChoices.filter(
+    (c) =>
+      (!insert || c.category === '数据处理') &&
+      (!from || c.category !== '数据源') &&
+      (libraryCategory === '全部组件' || c.category === libraryCategory) &&
+      `${c.name} ${c.description}`.toLowerCase().includes(librarySearch.toLowerCase()),
+  );
+  const chosen = nodes.filter((n) => n.selected);
+  const point = flowToScreenPosition({ x: guides.x || 0, y: guides.y || 0 });
+  return (
+    <div
+      className="flow-detail"
+      onClick={() => {
+        setContext(undefined);
+        setMenu(false);
+      }}
+    >
+      <header className="studio-bar">
+        <button title="返回数据流列表" onClick={leave}>
+          <ArrowLeft size={18} />
+        </button>
+        <input
+          aria-label="流程名称"
+          maxLength={120}
+          value={flowName}
+          onChange={(e) => {
+            remember();
+            setFlowName(e.target.value);
+          }}
+        />
+        <small className="saved">
+          <Cloud size={15} />{' '}
+          {saving
+            ? '保存中'
+            : dirty
+              ? '待保存'
+              : (initial.dirty || savedAt !== flow.createdAt ? '已保存 ' : '已创建 ') +
+                new Date(savedAt).toLocaleTimeString('zh-CN', { hour12: false })}
+        </small>
+        <div className="actions">
+          <button className="button" onClick={showVersions}>
+            版本记录 {version ? 'v' + version : ''}
+          </button>
+          <button className="button" disabled={busy} onClick={() => inspect()}>
+            校验 {issues.length || ''}
+          </button>
+          <button className="button button-light" disabled={saving || busy} onClick={save}>
+            保存版本
+          </button>
+          <button className="button button-light" disabled={busy} onClick={() => publish()}>
+            发布
+          </button>
+          <button className="button button-primary" disabled={busy} onClick={() => publish(true)}>
+            发布并运行
+          </button>
+          <div className="menu-wrap">
+            <button
+              title="更多操作"
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenu(!menu);
+              }}
+            >
+              <Ellipsis size={19} />
+            </button>
+            {menu && (
+              <div className="dropdown">
+                <button onClick={() => exportGraph({ name: flowName, nodes, edges })}>
+                  <Download size={15} />
+                  导出流程 JSON
+                </button>
+                <button onClick={() => setModal('settings')}>
+                  <Settings2 size={15} />
+                  画布设置
+                </button>
+                <button onClick={() => setModal('help')}>
+                  <BookOpen size={15} />
+                  操作指南
+                </button>
+              </div>
+            )}
           </div>
-          <div className="inspector-footer"><span className="small-green-dot"/>模拟数据环境<span>DEMO</span></div>
-        </aside>
+        </div>
+      </header>
+      {storageWarning && (
+        <div className="issue">
+          {storageWarning}
+          <button
+            onClick={() => {
+              const cached = JSON.parse(localStorage.getItem(key) || 'null');
+              if (cached) exportGraph({ name: cached.name, ...cached.graphDefinition });
+            }}
+          >
+            导出本地副本
+          </button>
+          <button onClick={() => setStorageWarning('')}>关闭</button>
+        </div>
+      )}
+      {error && (
+        <div className="issue" role="alert">
+          {error}
+          <button onClick={() => saveDraft(content).catch(() => {})}>重试保存</button>
+          <button onClick={() => setError('')}>关闭</button>
+        </div>
+      )}
+      <div className="editor-workspace">
+        {libraryOpen && (
+          <section className="node-library" aria-label="节点组件库">
+            <div className="node-library-heading">
+              <div>
+                <strong>添加节点</strong>
+                <span>点击添加，或拖入画布</span>
+              </div>
+              <button
+                title="关闭组件库"
+                onClick={() => {
+                  setLibraryOpen(false);
+                  setInsert(undefined);
+                  setFrom('');
+                }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            {(insert || from) && (
+              <button className="button" onClick={() => chooseInsert()}>
+                取消插入
+              </button>
+            )}
+            <div className="search-field">
+              <Search size={14} />
+              <input
+                aria-label="搜索节点"
+                placeholder="搜索组件…"
+                value={librarySearch}
+                onChange={(e) => setLibrarySearch(e.target.value)}
+              />
+            </div>
+            <div className="library-tabs">
+              {['全部组件', '数据源', '数据处理', '数据目标'].map((c) => (
+                <button
+                  className={libraryCategory === c ? 'active' : ''}
+                  onClick={() => setLibraryCategory(c)}
+                  key={c}
+                >
+                  {c === '全部组件' ? '全部' : c}
+                </button>
+              ))}
+            </div>
+            <div className="node-library-list">
+              {filteredCatalog.map((c) => (
+                <button
+                  key={c.id}
+                  className="library-node"
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('application/tapflow', c.id);
+                    e.dataTransfer.effectAllowed = 'copy';
+                  }}
+                  onClick={() => addNode(c)}
+                >
+                  <ConnectorIcon kind={c.kind} size={19} />
+                  <span>
+                    <strong>{c.name}</strong>
+                    <small>{c.description}</small>
+                  </span>
+                  <Plus size={14} />
+                </button>
+              ))}
+            </div>
+            {filteredCatalog.length === 0 && (
+              <p className="empty-search">没有匹配的节点。可在「数据连接」中先添加连接。</p>
+            )}
+            <button className="button button-light" onClick={onConnection}>
+              ＋ 新建连接
+            </button>
+          </section>
+        )}
+        <div className="canvas" ref={canvasRef}>
+          <div className="quickbar">
+            {!libraryOpen && (
+              <button onClick={() => chooseInsert()}>
+                <Plus size={15} />
+                添加节点
+              </button>
+            )}
+            <button onClick={align}>自动布局</button>
+            <input
+              placeholder="查找节点或分组"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            {search && (
+              <div className="matches">
+                {nodes
+                  .filter((n) => (n.data.label + ' ' + (n.data.group || '')).includes(search))
+                  .map((n) => (
+                    <button
+                      key={n.id}
+                      onClick={() => {
+                        focus(n.id);
+                        setSearch('');
+                      }}
+                    >
+                      {n.data.label}
+                    </button>
+                  ))}
+              </div>
+            )}
+            {chosen.length > 1 && (
+              <>
+                <button onClick={duplicate}>复制 {chosen.length} 项</button>
+                <button
+                  onClick={() => {
+                    const group = prompt('分组名称');
+                    if (group !== null) {
+                      remember();
+                      setNodes((ns) =>
+                        ns.map((n) => (n.selected ? { ...n, data: { ...n.data, group } } : n)),
+                      );
+                    }
+                  }}
+                >
+                  分组
+                </button>
+              </>
+            )}
+            <button onClick={() => setInspector(!inspector)}>
+              {inspector ? '收起属性' : '展开属性'}
+            </button>
+            <button
+              title="全屏"
+              onClick={() =>
+                document.fullscreenElement
+                  ? document.exitFullscreen()
+                  : document.documentElement.requestFullscreen()
+              }
+            >
+              <Maximize size={15} />
+            </button>
+          </div>
+          <CanvasActions.Provider
+            value={{
+              menu: (id, x, y) => {
+                setSelectedId(id);
+                setSelectedEdgeId(null);
+                setContext({ x, y });
+              },
+              insert: (id) => chooseInsert(edges.find((e) => e.id === id)),
+            }}
+          >
+            <ReactFlow
+              nodes={nodes}
+              edges={edges}
+              onNodesChange={handleNodesChange}
+              onEdgesChange={handleEdgesChange}
+              nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
+              onConnect={connect}
+              isValidConnection={validConnection}
+              onNodeClick={(_, node) => {
+                setInspector(true);
+                setSelectedId(node.id);
+                setSelectedEdgeId(null);
+              }}
+              onEdgeClick={(_, edge) => {
+                setSelectedEdgeId(edge.id);
+                setSelectedId(null);
+              }}
+              onPaneClick={() => {
+                setSelectedId(null);
+                setSelectedEdgeId(null);
+                setMenu(false);
+              }}
+              onNodeDragStart={remember}
+              onNodeContextMenu={(e, n) => {
+                e.preventDefault();
+                setSelectedId(n.id);
+                setContext({ x: e.clientX, y: e.clientY });
+              }}
+              onConnectEnd={(_, state) => {
+                if (!state.toNode && state.fromHandle?.type === 'source' && state.fromNode)
+                  chooseInsert(undefined, state.fromNode.id);
+              }}
+              onNodeDrag={(_, n) => {
+                const others = nodes.filter((o) => o.id !== n.id);
+                setGuides({
+                  x: others.find((o) => Math.abs(o.position.x - n.position.x) < 5)?.position.x,
+                  y: others.find((o) => Math.abs(o.position.y - n.position.y) < 5)?.position.y,
+                });
+              }}
+              onNodeDragStop={() => setGuides({})}
+              snapToGrid
+              snapGrid={[10, 10]}
+              fitView
+              fitViewOptions={{ padding: canvasPadding, minZoom: 0.3, maxZoom: 1.1 }}
+              minZoom={0.3}
+              maxZoom={1.6}
+              onMove={(_, viewport) => setZoom(viewport.zoom)}
+              panOnDrag={panMode ? true : [1, 2]}
+              selectionOnDrag={!panMode}
+              nodesDraggable={!panMode}
+              deleteKeyCode={modal || nodeDialog || history ? null : ['Backspace', 'Delete']}
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'copy';
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                const item = nodeChoices.find(
+                  (c) => c.id === e.dataTransfer.getData('application/tapflow'),
+                );
+                if (item) addNode(item, screenToFlowPosition({ x: e.clientX, y: e.clientY }));
+              }}
+            >
+              <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="#d4d8de" />
+              {showMinimap && (
+                <MiniMap
+                  position="bottom-right"
+                  nodeColor={(node) =>
+                    ({
+                      s3: '#739868',
+                      local: '#c29b61',
+                      mysql: '#86acdd',
+                      kafka: '#b3a0d2',
+                      filter: '#8a9fbe',
+                      transform: '#d3b481',
+                      postgres: '#89a9d3',
+                      warehouse: '#d4bc76',
+                    })[node.data.kind as NodeKind]
+                  }
+                  maskColor="rgba(241,245,249,.72)"
+                  nodeStrokeWidth={0}
+                  pannable
+                  zoomable
+                />
+              )}
+            </ReactFlow>
+          </CanvasActions.Provider>
+          {guides.x !== undefined && (
+            <i
+              className="guide vertical"
+              style={{ left: point.x - (canvasRef.current?.getBoundingClientRect().left || 0) }}
+            />
+          )}
+          {guides.y !== undefined && (
+            <i
+              className="guide horizontal"
+              style={{ top: point.y - (canvasRef.current?.getBoundingClientRect().top || 0) }}
+            />
+          )}
+          {!nodes.length && (
+            <div className="empty-canvas">
+              <Workflow size={28} />
+              <h2>从数据源开始</h2>
+              <p>将组件拖到画布，连接节点两侧的端口</p>
+              <button
+                className="button button-primary"
+                onClick={() => (connections.length ? chooseInsert() : onConnection())}
+              >
+                {connections.length ? '添加节点' : '新建连接'}
+              </button>
+            </div>
+          )}
+          <div className="canvas-tools">
+            <button
+              title="选择模式"
+              className={!panMode ? 'selected' : ''}
+              onClick={() => setPanMode(false)}
+            >
+              <MousePointer2 size={17} />
+            </button>
+            <button
+              title="拖动画布"
+              className={panMode ? 'selected' : ''}
+              onClick={() => setPanMode(true)}
+            >
+              <Hand size={17} />
+            </button>
+            <i />
+            <button title="撤销" onClick={undo} disabled={!past.length}>
+              <Undo2 size={16} />
+            </button>
+            <button title="重做" onClick={redo} disabled={!future.length}>
+              <Redo2 size={16} />
+            </button>
+            <i />
+            <button title="缩小" onClick={() => zoomOut()}>
+              <ZoomOut size={17} />
+            </button>
+            <span className="zoom-value">{Math.round(zoom * 100)}%</span>
+            <button title="放大" onClick={() => zoomIn()}>
+              <ZoomIn size={17} />
+            </button>
+            <i />
+            <button title="适应画布" onClick={() => fitView({ padding: canvasPadding, duration: 400 })}>
+              <Maximize size={16} />
+            </button>
+          </div>
+        </div>
+        {inspector && (
+          <aside className="inspector" style={{ width }}>
+            <div className="resize-x" onPointerDown={() => resize('x')} />
+            <div className="inspector-header">
+              <span>
+                <SlidersHorizontal size={16} />
+                {selected ? '节点配置' : selectedEdge ? '连接详情' : '流程概览'}
+              </span>
+              <button aria-label="收起属性" onClick={() => setInspector(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="inspector-scroll">
+              {selected ? (
+                <Inspector
+                  key={selected.id}
+                  data={selected.data}
+                  connections={connections}
+                  locked={edges.some((e) => e.source === selectedId || e.target === selectedId)}
+                  update={updateNode}
+                  scope={() => setNodeDialog('scope')}
+                  rules={() => setNodeDialog('rules')}
+                  remove={deleteSelection}
+                  duplicate={duplicate}
+                  preview={() => inspect(true)}
+                />
+              ) : selectedEdge ? (
+                <div className="inspector-section">
+                  <button className="button button-light" onClick={() => chooseInsert(selectedEdge)}>
+                    插入处理节点
+                  </button>
+                  <button className="button danger-outline" onClick={deleteSelection}>
+                    删除连接
+                  </button>
+                </div>
+              ) : (
+                <div className="inspector-section overview">
+                  <h3>{flowName}</h3>
+                  <p>
+                    {nodes.length} 个节点 · {edges.length} 条连线
+                  </p>
+                  <p>
+                    {summary?.revision ? '已发布 v' + summary.revision : '尚未发布'} ·{' '}
+                    {summary?.minutes ? '每 ' + summary.minutes + ' 分钟' : '手动运行'}
+                  </p>
+                  {nodes.map((n) => (
+                    <button key={n.id} onClick={() => focus(n.id)}>
+                      <ConnectorIcon kind={n.data.kind} />
+                      {n.data.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
       </div>
-      <section className={`monitor ${monitorOpen?'':'collapsed'}`}><div className="monitor-header"><div className="monitor-tabs"><button className={monitorTab==='overview'?'active':''} onClick={()=>{setMonitorTab('overview');setMonitorOpen(true);}}><Activity size={15}/>运行概览</button><button className={monitorTab==='logs'?'active':''} onClick={()=>{setMonitorTab('logs');setMonitorOpen(true);}}>运行日志<span>{logs.length}</span></button></div><div className="monitor-actions"><span><i className={running?'small-green-dot':'small-gray-dot'}/>{running?'实时更新':'更新已暂停'}</span><button title={monitorOpen?'收起监控':'展开监控'} onClick={()=>setMonitorOpen(v=>!v)}>{monitorOpen?<PanelBottomClose size={15}/>:<PanelBottomOpen size={15}/>}</button></div></div>{monitorOpen&&(monitorTab==='overview'?<div className="metrics-grid"><Metric icon={<ArrowDownToLine size={15}/>} label="累计读取" value={compact(total)} unit="条" change="源端成功读取" seed={tick*.1}/><Metric icon={<ArrowUpRight size={15}/>} label="累计写入" value={compact(output)} unit="条" change="目标端成功写入" seed={tick*.1+2}/><Metric icon={<Zap size={15}/>} label="当前吞吐量" value={number(rate)} unit="条/s" change={running?'数据正在持续流入':'流程已暂停'} seed={tick*.1+4}/><Metric icon={<Clock3 size={15}/>} label="运行时长" value={duration} unit="" change="本次模拟运行" noChart/></div>:<LogTable logs={logs} compactView/> )}</section>
-    {modal&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setModal(null);}}><section ref={modalRef} role="dialog" aria-modal="true" aria-labelledby="modal-title" className="modal"><div className="modal-heading"><div><span className="eyebrow">TAPFLOW WORKSPACE</span><h2 id="modal-title">{{help:'从连接开始，让数据流动',settings:'画布设置'}[modal]}</h2></div><button className="icon-button" title="关闭弹窗" onClick={()=>setModal(null)}><X size={20}/></button></div>
-      {modal==='help'&&<><p className="modal-description">一个可视化的数据工作台，从数据采集到实时分析。</p><div className="guide-steps">{[{title:'添加与连接',text:'点击「添加节点」选择组件。从节点右侧端口拖到下一个节点的左侧端口，建立有向连接。',icon:Plus},{title:'编排与配置',text:'拖动节点调整布局。点击节点可修改名称、数据表和批次大小，也可以启用、禁用或复制节点。',icon:SlidersHorizontal},{title:'观察数据流动',text:'启动流程后，光点沿连线从源流向目标。连线展示累计条数与每秒速率；暂停后计数和动画同时停止。',icon:Activity},{title:'保存你的工作',text:'使用 Ctrl / ⌘ + S 保存到浏览器。更多操作中可以导出 JSON。选中节点或连线，按 Delete 删除。',icon:Cloud}].map((step,i)=><div className="guide-step" key={step.title}><span><step.icon size={20}/></span><div><h3><small>0{i+1}</small>{step.title}</h3><p>{step.text}</p></div></div>)}</div><div className="info-note">当前前端使用模拟指标与示例记录。数据库连接、真实任务调度和采集需接入后端服务。</div><button className="button button-primary full-width" onClick={()=>setModal(null)}>开始编排<ArrowRight size={15}/></button></>}
-      {modal==='settings'&&<><p className="modal-description">调整当前工作空间的画布和演示体验。</p><label className="form-label">工作空间名称<input value="默认工作空间" readOnly/></label><label className="form-label">模拟传输速率<select value={simulationSpeed} onChange={e=>setSimulationSpeed(Number(e.target.value))}><option value={.5}>0.5× · 慢速观察</option><option value={1}>1× · 标准速率</option><option value={2}>2× · 高吞吐演示</option></select></label><div className="setting-row"><div><strong>显示画布缩略图</strong><p>快速定位与导航大型数据流</p></div><button role="switch" aria-checked={showMinimap} aria-label="显示画布缩略图" className={`toggle ${showMinimap?'on':''}`} onClick={()=>setShowMinimap(v=>!v)}><span/></button></div><div className="info-note"><strong>本地演示模式</strong><br/>当前不连接真实数据库。节点参数用于配置展示，模拟速率可在上方调整。</div><button className="button button-primary full-width" onClick={()=>{setModal(null);notify('工作空间设置已应用');}}>完成<Check size={15}/></button></>}
-    </section></div>}
-    {toast&&<div role="status" className="toast"><span><Check size={14}/></span>{toast}<button title="关闭提示" onClick={()=>setToast('')}><X size={14}/></button></div>}
-  </div>;
+      <section className="dock" style={{ height: panel ? height : 43 }}>
+        {panel && <div className="resize-y" onPointerDown={() => resize('y')} />}
+        <div className="tabs">
+          {['数据预览', '配置检查', '运行日志', '编辑记录'].map((tab) => (
+            <button
+              key={tab}
+              className={tab === panel ? 'active' : ''}
+              onClick={() =>
+                tab === panel
+                  ? setPanel('')
+                  : tab === '数据预览'
+                    ? inspect(true)
+                    : tab === '配置检查'
+                      ? inspect()
+                      : setPanel(tab)
+              }
+            >
+              {tab} {tab === '配置检查' && issues.length ? issues.length : ''}
+            </button>
+          ))}
+        </div>
+        {panel && (
+          <div className="dock-content">
+            {panel === '运行日志' ? (
+              <Operations flow={flow.id} refresh={refresh} onFocus={focus} />
+            ) : panel === '编辑记录' ? (
+              <LogTable logs={logs} />
+            ) : (
+              <>
+                {panel === '配置检查' &&
+                  issues.map((issue, i) => (
+                    <button key={i} className="problem" onClick={() => issue.id && focus(issue.id)}>
+                      {issue.text} {issue.id ? ' · 定位节点' : ''}
+                    </button>
+                  ))}
+                {busy ? (
+                  '检查中…'
+                ) : report &&
+                  (reportSource !== content || (panel === '数据预览' && reportFocus !== selectedId)) ? (
+                  <button className="button button-light" onClick={() => inspect(panel === '数据预览')}>
+                    配置或选择已更改，刷新结果
+                  </button>
+                ) : (
+                  report && (
+                    <>
+                      {report.message}
+                      <Results report={report} onFocus={focus} />
+                    </>
+                  )
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </section>
+      {context && selected && (
+        <div
+          className="dropdown context"
+          style={{
+            left: Math.min(innerWidth - 170, context.x),
+            top: Math.min(innerHeight - 240, context.y),
+          }}
+        >
+          <button onClick={() => focus(selected.id)}>配置</button>
+          <button
+            onClick={() => {
+              const v = prompt('节点名称', selected.data.label);
+              if (v) updateNode({ label: v });
+            }}
+          >
+            重命名
+          </button>
+          <button onClick={duplicate}>复制</button>
+          <button onClick={() => updateNode({ enabled: !selected.data.enabled })}>
+            {selected.data.enabled ? '禁用' : '启用'}
+          </button>
+          <button onClick={() => inspect(true)}>预览数据</button>
+          <button onClick={deleteSelection}>删除</button>
+        </div>
+      )}
+      {note !== undefined && (
+        <Dialog title="保存版本" onClose={() => setNote(undefined)}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setNote(undefined);
+              saveDraft(content, note).catch(() => {});
+            }}
+          >
+            <label className="form-label">
+              版本说明（可选）
+              <input
+                autoFocus
+                value={note}
+                maxLength={500}
+                placeholder="例如 调整订单过滤条件"
+                onChange={(e) => setNote(e.target.value)}
+              />
+            </label>
+            <div className="modal-actions">
+              <button className="button button-primary">确认保存</button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+      {publishForm && (
+        <Dialog
+          title={publishForm.run ? '发布并运行' : '发布流程'}
+          onClose={() => setPublishForm(undefined)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              confirmPublish(String(new FormData(e.currentTarget).get('minutes')));
+            }}
+          >
+            <p className="modal-description">
+              {publishForm.existing ? '发布选中的历史版本' : '为当前草稿创建发布快照'} · {flowName}
+            </p>
+            <label className="form-label">
+              定时间隔（分钟）
+              <input
+                type="number"
+                min={0}
+                max={525600}
+                required
+                name="minutes"
+                defaultValue={summary?.minutes || 0}
+              />
+              <small>填 0 仅手动运行。增量进度按版本保存，新版本从头读取。</small>
+            </label>
+            <div className="info-note">
+              数据库和 Kafka 目标追加写入，文件目标覆盖同名文件。
+              {publishForm.run ? '发布后立即执行一次。' : '定时任务在间隔结束后首次执行。'}
+            </div>
+            <div className="modal-actions">
+              <button className="button button-primary">
+                {publishForm.run ? '确认发布并运行' : '确认发布'}
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+      {history && (
+        <History
+          id={flow.id}
+          expected={stamp.current}
+          current={{ name: flowName, nodes, edges }}
+          onClose={() => setHistory(false)}
+          onRestore={(v) => {
+            stamp.current = v.updatedAt;
+            setNodes(v.graphDefinition.nodes || []);
+            setEdges(v.graphDefinition.edges || []);
+            setFlowName(v.name);
+            setHistory(false);
+            setDirty(false);
+            snapshot.current = JSON.stringify({
+              name: v.name,
+              graphDefinition: graphOf(v.graphDefinition.nodes || [], v.graphDefinition.edges || []),
+            });
+            setPast([]);
+            setFuture([]);
+            setSavedAt(v.updatedAt);
+            setSelectedId(null);
+            refresh();
+            notify('已备份草稿并恢复版本');
+          }}
+          onPublish={(v) => publish(false, v)}
+        />
+      )}
+      {pendingSource && (
+        <SourceScopeDialog
+          data={{
+            connectionId: pendingSource.item.connection?.id,
+            kind: pendingSource.item.kind,
+            label: pendingSource.item.name,
+          }}
+          onClose={() => setPendingSource(null)}
+          onApply={(scope) => {
+            addNode(pendingSource.item, pendingSource.position, scope);
+            setPendingSource(null);
+          }}
+        />
+      )}
+      {selected && nodeDialog === 'scope' && (
+        <SourceScopeDialog
+          data={selected.data}
+          onClose={() => setNodeDialog(null)}
+          onApply={(scope) => {
+            updateNode(scope);
+            setNodeDialog(null);
+          }}
+        />
+      )}
+      {selected && nodeDialog === 'rules' && (
+        <ProcessingRulesDialog
+          data={selected.data}
+          graph={graph}
+          targets={nodes.filter((n) => edges.some((e) => e.target === n.id && e.source === selected.id))}
+          inputs={nodes.filter((n) => edges.some((e) => e.source === n.id && e.target === selected.id))}
+          onClose={() => setNodeDialog(null)}
+          onApply={(rules, table) => {
+            updateNode({ rules, table });
+            setNodeDialog(null);
+          }}
+        />
+      )}
+      {modal && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setModal(null);
+          }}
+        >
+          <section
+            ref={modalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="modal-title"
+            className="modal"
+          >
+            <div className="modal-heading">
+              <div>
+                <span className="eyebrow">TAPFLOW WORKSPACE</span>
+                <h2 id="modal-title">
+                  {{ help: '从连接开始，让数据流动', settings: '画布设置' }[modal]}
+                </h2>
+              </div>
+              <button className="icon-button" title="关闭弹窗" onClick={() => setModal(null)}>
+                <X size={20} />
+              </button>
+            </div>
+            {modal === 'help' && (
+              <>
+                <p className="modal-description">一个可视化的数据工作台，从数据采集到实时分析。</p>
+                <div className="guide-steps">
+                  {[
+                    {
+                      title: '添加与连接',
+                      text: '点击左侧组件或将其拖入画布。从节点右侧端口拖到下一个节点的左侧端口，建立有向连接。',
+                      icon: Plus,
+                    },
+                    {
+                      title: '编排与配置',
+                      text: '拖动节点调整布局。点击节点可修改名称、数据表和批次大小，也可以启用、禁用或复制节点。',
+                      icon: SlidersHorizontal,
+                    },
+                    {
+                      title: '保存你的工作',
+                      text: '使用 Ctrl / ⌘ + S 保存版本，草稿自动保存。更多操作中可以导出 JSON。选中节点或连线，按 Delete 删除。',
+                      icon: Cloud,
+                    },
+                  ].map((step, i) => (
+                    <div className="guide-step" key={step.title}>
+                      <span>
+                        <step.icon size={20} />
+                      </span>
+                      <div>
+                        <h3>
+                          <small>0{i + 1}</small>
+                          {step.title}
+                        </h3>
+                        <p>{step.text}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <button className="button button-primary full-width" onClick={() => setModal(null)}>
+                  开始编排
+                  <ArrowRight size={15} />
+                </button>
+              </>
+            )}
+            {modal === 'settings' && (
+              <>
+                <p className="modal-description">调整画布显示设置。</p>
+                <div className="setting-row">
+                  <div>
+                    <strong>显示画布缩略图</strong>
+                    <p>快速定位与导航大型数据流</p>
+                  </div>
+                  <button
+                    role="switch"
+                    aria-checked={showMinimap}
+                    aria-label="显示画布缩略图"
+                    className={`toggle ${showMinimap ? 'on' : ''}`}
+                    onClick={() => setShowMinimap((v) => !v)}
+                  >
+                    <span />
+                  </button>
+                </div>
+                <button
+                  className="button button-primary full-width"
+                  onClick={() => {
+                    setModal(null);
+                    notify('工作空间设置已应用');
+                  }}
+                >
+                  完成
+                  <Check size={15} />
+                </button>
+              </>
+            )}
+          </section>
+        </div>
+      )}
+      {toast && (
+        <div role="status" className="toast">
+          <span>
+            <Check size={14} />
+          </span>
+          {toast}
+          <button title="关闭提示" onClick={() => setToast('')}>
+            <X size={14} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }
 
-function Metric({icon,label,value,unit,change,noChart=false,seed=0}:{icon:React.ReactNode;label:string;value:string;unit:string;change:string;noChart?:boolean;seed?:number}){return <div className="metric"><div className="metric-label">{icon}{label}<span className="metric-dot">···</span></div><div className="metric-value">{value}<small>{unit}</small></div><div className="metric-note"><span className="small-green-dot"/>{change}</div>{!noChart&&<Sparkline fill seed={seed}/>}</div>;}
-
-function NodeInspector({node,running,onUpdate,onDelete,onDuplicate}:{node:FlowNode;running:boolean;onUpdate:(data:Partial<FlowNode['data']>)=>void;onDelete:()=>void;onDuplicate:()=>void}){
-  const [name,setName]=useState(node.data.label),[table,setTable]=useState(node.data.table),[batch,setBatch]=useState(String(node.data.batch));
-  const [applied,setApplied]=useState(false);
-  useEffect(()=>{setName(node.data.label);setTable(node.data.table);setBatch(String(node.data.batch));},[node.data.label,node.data.table,node.data.batch]);
-  return <><div className="node-inspector-identity"><ConnectorIcon kind={node.data.kind} size={26}/><h3>{node.data.label}</h3><p>{node.data.subtitle}</p><span className={`status-badge ${running&&node.data.enabled?'':'paused'}`}><i/>{!node.data.enabled?'已禁用':running?'运行中':'已暂停'}</span></div><form className="inspector-section config-form" onSubmit={e=>{e.preventDefault();onUpdate({label:name.trim(),table:table.trim(),batch:Number(batch)});setApplied(true);}}><h4>节点属性<span>CONFIGURATION</span></h4><label className="form-label">节点名称<input required maxLength={30} value={name} onChange={e=>{setName(e.target.value);setApplied(false);}}/></label><label className="form-label">{node.data.category==='数据处理'?'处理表达式':'数据表 / Topic'}<input value={table} placeholder={node.data.category==='数据处理'?'输入字段映射或过滤规则':'schema.table'} onChange={e=>{setTable(e.target.value);setApplied(false);}}/></label><label className="form-label">批次大小<div className="input-unit"><input required type="number" min={1} max={100000} value={batch} onChange={e=>{setBatch(e.target.value);setApplied(false);}}/><span>条 / 批次</span></div></label><div className="setting-row compact-setting"><strong>启用节点</strong><button type="button" role="switch" aria-checked={node.data.enabled} aria-label="启用节点" className={`toggle ${node.data.enabled?'on':''}`} onClick={()=>onUpdate({enabled:!node.data.enabled})}><span/></button></div><button disabled={!name.trim()} className="button button-primary full-width" type="submit">{applied?<Check size={14}/>:<CheckCheck size={14}/>} {applied?'配置已应用':'应用配置'}</button><p className="field-hint">配置仅保存在前端。接入后端后可用于真实任务执行。</p></form><div className="inspector-section node-actions"><button className="button button-light full-width" onClick={onDuplicate}><Copy size={14}/>复制节点</button><button className="button danger-outline full-width" onClick={onDelete}><Trash2 size={14}/>删除节点</button></div></>;
+function LogTable({ logs, compactView = false }: { logs: Log[]; compactView?: boolean }) {
+  return (
+    <div className={`log-table-wrap ${compactView ? 'compact-log' : ''}`}>
+      <table className="log-table">
+        <thead>
+          <tr>
+            <th>时间</th>
+            <th>级别</th>
+            <th>节点 / 服务</th>
+            <th>事件详情</th>
+          </tr>
+        </thead>
+        <tbody>
+          {logs.map((l, i) => (
+            <tr key={`${l.time}-${i}`}>
+              <td className="mono">{l.time}</td>
+              <td>
+                <span className={`log-level ${l.level}`}>{l.level.toUpperCase()}</span>
+              </td>
+              <td>{l.source}</td>
+              <td>{l.message}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 }
-function LogTable({logs,compactView=false}:{logs:Log[];compactView?:boolean}){return <div className={`log-table-wrap ${compactView?'compact-log':''}`}><table className="log-table"><thead><tr><th>时间</th><th>级别</th><th>节点 / 服务</th><th>事件详情</th></tr></thead><tbody>{logs.map((l,i)=><tr key={`${l.time}-${i}`}><td className="mono">{l.time}</td><td><span className={`log-level ${l.level}`}>{l.level.toUpperCase()}</span></td><td>{l.source}</td><td>{l.message}</td></tr>)}</tbody></table></div>;}

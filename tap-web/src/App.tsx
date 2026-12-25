@@ -1,200 +1,858 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState, useRef } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
-import { Activity, ArrowRight, ArrowUpRight, Check, ChevronDown, ChevronRight, Clock3, Database, FileClock, GitBranch, Layers, Pause, Play, Plus, Radio, Save, Workflow, X } from 'lucide-react';
-import FlowEditor from './components/FlowEditor';
-import { advanceEdges } from './simulation';
-import ManagementTable from './components/ManagementTable';
+import {
+  Activity,
+  Database,
+  LayoutDashboard,
+  Workflow,
+  Bell,
+  Boxes,
+  Plus,
+  Star,
+  Archive,
+  Upload,
+  Settings,
+} from 'lucide-react';
+import {
+  components,
+  connectionLocation,
+  createFlow,
+  exportGraph,
+  getFlow,
+  listConnections,
+  message,
+  metadata,
+  request,
+  send,
+  statusNames,
+  type DataConnection,
+  type Summary,
+  type Tables,
+} from './api';
+import { catalog, formatDate, createId, type WorkspaceFlow, type FlowNode } from './model';
+import ConnectionDialog, { connectionNames } from './components/ConnectionDialog';
 import Dialog from './components/Dialog';
+const FlowEditor = lazy(() => import('./components/FlowEditor'));
+import ManagementTable from './components/ManagementTable';
+import Operations, { Badge } from './components/Operations';
 import { ConnectorIcon } from './components/FlowElements';
-import { catalog, clockTime, compact, createId, formatDate, loadWorkspace, number, workspaceKey } from './model';
-import { createFlow as createFlowApi, createVersion as createVersionApi, isApiAvailable, listFlows, listVersions, updateFlow as updateFlowApi } from './api';
-import type { FlowDraft, FlowNode, FlowVersion, NodeKind, Workspace, WorkspaceFlow } from './model';
 
-type Page = 'flows' | 'connections' | 'monitoring' | 'versions' | 'editor';
-type ConnectionRow = { id: string; node: FlowNode; flow: WorkspaceFlow };
-const pageInfo = {
-  flows: { title: '数据流编排', subtitle: '管理数据流与同步任务，从每一次连接开始。', english: 'DATA FLOWS', icon: Workflow },
-  connections: { title: '数据连接', subtitle: '统一查看数据源与目标连接，让每一个端点清晰可见。', english: 'CONNECTIONS', icon: Database },
-  monitoring: { title: '运行监控', subtitle: '跟踪流程状态与传输指标，掌握每一条数据流的运行情况。', english: 'OBSERVABILITY', icon: Activity },
-  versions: { title: '版本记录', subtitle: '记录每一次保存，随时查看与恢复数据流配置。', english: 'VERSION HISTORY', icon: Layers },
-};
-const flowStatus = (flow: WorkspaceFlow) => flow.running ? 'running' : flow.nodes.length ? 'paused' : 'draft';
-const statusNames: Record<string, string> = {running: '运行中', paused: '已暂停', draft: '草稿'};
-const statusOptions = Object.entries(statusNames).map(([value, label]) => ({value, label}));
-const sourceTotal = (flow: WorkspaceFlow) => flow.edges.filter(edge => flow.nodes.find(node => node.id === edge.source)?.data.category === '数据源').reduce((sum, edge) => sum + (edge.data?.total || 0), 0);
-const sourceRate = (flow: WorkspaceFlow) => flow.running ? flow.edges.filter(edge => flow.nodes.find(node => node.id === edge.source)?.data.category === '数据源').reduce((sum, edge) => sum + (edge.data?.rate || 0), 0) : 0;
-const runDuration = (seconds: number) => `${String(Math.floor(seconds / 3600)).padStart(2, '0')}:${String(Math.floor(seconds / 60) % 60).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+const navigation = [
+  { id: 'home', title: '工作台', icon: LayoutDashboard },
+  { id: 'flows', title: '数据流', icon: Workflow },
+  { id: 'connections', title: '数据连接', icon: Database },
+  { id: 'templates', title: '流程模板', icon: Boxes },
+  { id: 'runs', title: '运行监控', icon: Activity },
+  { id: 'alerts', title: '告警管理', icon: Bell },
+  { id: 'archive', title: '归档', icon: Archive },
+  { id: 'settings', title: '工作区设置', icon: Settings },
+];
+const options = Object.entries(connectionNames).map(([value, label]) => ({ value, label }));
+const kinds = (flow: Summary, role: string) => [
+  ...new Set(
+    components(flow)
+      .filter((n) => n.category === role)
+      .map((n) => n.kind),
+  ),
+];
+const titleOf = (kind: string) => catalog.find((c) => c.kind === kind)?.name || kind;
+type Test = { id: string; tested_at: string; test_result: string };
 
 export default function App() {
-  const [workspace, setWorkspace] = useState<Workspace>(loadWorkspace);
-  const [page, setPage] = useState<Page>('flows');
-  const [activeId, setActiveId] = useState('');
-  const [initialNodeId, setInitialNodeId] = useState<string>();
-  const [versionFilter, setVersionFilter] = useState('');
-  const [dialog, setDialog] = useState<'new' | 'connection' | 'help' | null>(null);
-  const [versionDetail, setVersionDetail] = useState<FlowVersion | null>(null);
-  const [newName, setNewName] = useState('');
-  const [connectionName, setConnectionName] = useState('');
-  const [connectionKind, setConnectionKind] = useState<NodeKind>('mysql');
-  const [connectionTable, setConnectionTable] = useState('');
-  const [connectionFlow, setConnectionFlow] = useState('');
-  const [toast, setToast] = useState('');
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const storageFailed = useRef(false);
-  const apiReady = useRef(false);
-  const [backendConnected, setBackendConnected] = useState(false);
-  const notify = useCallback((message: string) => { setToast(message); clearTimeout(toastTimer.current); toastTimer.current = setTimeout(() => setToast(''), 3500); }, []);
-  useEffect(() => () => clearTimeout(toastTimer.current), []);
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      if (!(await isApiAvailable()) || cancelled) return;
-      try {
-        let flows = await listFlows();
-        if (!flows.length) {
-          const local = loadWorkspace();
-          flows = await Promise.all(local.flows.map(flow => createFlowApi(flow)));
-        }
-        const versions = (await Promise.all(flows.map(flow => listVersions(flow.id)))).flat();
-        if (!cancelled) {
-          apiReady.current = true;
-          setBackendConnected(true);
-          setWorkspace(current => ({ ...current, flows: flows.map(flow => ({ ...flow, logs: current.flows.find(item => item.id === flow.id)?.logs || [] })), versions: versions.length ? versions : current.versions }));
-        }
-      } catch { if (!cancelled) setBackendConnected(false); }
-    })();
-    return () => { cancelled = true; };
+  const [route, setRoute] = useState(location.hash.slice(1) || 'flows');
+  const [page, id] = route.split('/');
+  const [flows, setFlows] = useState<Summary[]>([]);
+  const [connections, setConnections] = useState<DataConnection[]>([]);
+  const [tests, setTests] = useState<Test[]>([]);
+  const [active, setActive] = useState<WorkspaceFlow>();
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [newName, setName] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<DataConnection | null>();
+  const [tables, setTables] = useState<Tables>();
+  const [sort, setSort] = useState(sessionStorage.getItem('order') || 'updatedAt');
+  const [stars, setStars] = useState<string[]>(JSON.parse(localStorage.getItem('stars') || '[]'));
+  const [selected, setSelected] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const [filter, setFilter] = useState(sessionStorage.getItem('flowFilter') || '');
+  const [folder, setFolder] = useState(sessionStorage.getItem('flowFolder') || '');
+  const upload = useRef<HTMLInputElement>(null);
+  const refresh = useCallback(() => {
+    setError('');
+    setRetry((n) => n + 1);
   }, []);
-
+  const fail = (e: unknown) => setError(message(e));
   useEffect(() => {
-    try { localStorage.setItem(workspaceKey, JSON.stringify(workspace)); storageFailed.current = false; }
-    catch { if (!storageFailed.current) notify('浏览器存储不可用，当前修改仅保留在本次会话'); storageFailed.current = true; }
-  }, [workspace, notify]);
-
-  // In list views, keep simulated task counters moving. The open editor handles its own flow.
-  useEffect(() => {
-    const interval = setInterval(() => setWorkspace(current => {
-      let changed = false;
-      const flows = current.flows.map(flow => {
-        if (!flow.running || (page === 'editor' && flow.id === activeId)) return flow;
-        changed = true;
-        return {...flow, elapsed: flow.elapsed + 1, edges: advanceEdges(flow.nodes, flow.edges)};
-      });
-      return changed ? {...current, flows} : current;
-    }), 1000);
-    return () => clearInterval(interval);
-  }, [page, activeId]);
-
-  const onDraft = useCallback((id: string, draft: FlowDraft) => setWorkspace(current => ({...current, flows: current.flows.map(flow => flow.id === id ? {...flow, ...draft} : flow)})), []);
-  const onSave = useCallback(async (id: string, draft: FlowDraft) => {
-    let savedVersion: FlowVersion | null = null;
-    if (apiReady.current) { try { await updateFlowApi({ id, name: draft.name, nodes: draft.nodes, edges: draft.edges }); savedVersion = await createVersionApi(id); } catch { setBackendConnected(false); } }
-    setWorkspace(current => ({ ...current, flows: current.flows.map(flow => flow.id === id ? {...flow, ...draft} : flow), versions: [savedVersion || { id: createId('version'), flowId: id, name: draft.name, revision: Math.max(0, ...current.versions.filter(v => v.flowId === id).map(v => v.revision)) + 1, savedAt: draft.savedAt, nodes: structuredClone(draft.nodes), edges: structuredClone(draft.edges) }, ...current.versions] }));
+    const change = () => {
+      setRoute(location.hash.slice(1) || 'flows');
+      setSelected([]);
+      setError('');
+    };
+    window.addEventListener('hashchange', change);
+    return () => window.removeEventListener('hashchange', change);
   }, []);
-  const navigate = (next: Page) => { setPage(next); setVersionFilter(''); };
-  const openFlow = (id: string, nodeId?: string) => { setActiveId(id); setInitialNodeId(nodeId); setPage('editor'); };
-  const showVersions = (id: string) => { setVersionFilter(id); setPage('versions'); };
-  const activeFlow = workspace.flows.find(flow => flow.id === activeId);
-  const connectionRows: ConnectionRow[] = workspace.flows.flatMap(flow => flow.nodes.filter(node => node.data.category !== '数据处理').map(node => ({ id: `${flow.id}:${node.id}`, node, flow })));
-  const info = page === 'editor' ? pageInfo.flows : pageInfo[page];
-  const Icon = info.icon;
-  const flowOptions = workspace.flows.map(flow => ({value: flow.id, label: flow.name}));
-  const runningCount = workspace.flows.filter(flow => flow.running).length;
-
-  const createFlow = () => {
-    if (!newName.trim()) return;
-    const date = new Date().toISOString();
-    const flow: WorkspaceFlow = { id: createId('flow'), name: newName.trim(), nodes: [], edges: [], createdAt: date, updatedAt: date, savedAt: '', running: false, elapsed: 0, dirty: true, logs: [{time: clockTime(), level: 'info', source: '工作空间', message: '新数据流已创建'}] };
-    const persist = async () => {
-      let next = flow;
-      if (apiReady.current) { try { next = await createFlowApi(flow); } catch { setBackendConnected(false); } }
-      setWorkspace(current => ({...current, flows: [next, ...current.flows]}));
-      setDialog(null); setNewName(''); openFlow(next.id); notify('数据流已创建，添加节点开始编排');
+  useEffect(() => {
+    let current = true;
+    const handle = (e: unknown) => {
+      if (current) fail(e);
     };
-    void persist();
-  };
-  const toggleFlow = (flow: WorkspaceFlow) => {
-    if (!flow.running && (!flow.nodes.length || !flow.edges.length)) { notify('请先进入编排页添加节点并连接数据流'); return; }
-    setWorkspace(current => ({...current, flows: current.flows.map(item => item.id === flow.id ? {...item, running: !item.running, logs: [{time: clockTime(), level: item.running ? 'warning' as const : 'success' as const, source: '调度服务', message: item.running ? '流程已暂停' : '流程已启动'}, ...item.logs].slice(0, 100)} : item)}));
-    notify(flow.running ? '流程已暂停' : '流程已开始模拟运行');
-  };
-  const addConnection = () => {
-    const flow = workspace.flows.find(f => f.id === connectionFlow);
-    const item = catalog.find(c => c.kind === connectionKind);
-    if (!flow || !item || !connectionName.trim()) return;
-    const node: FlowNode = {id: createId(connectionKind), type: 'processor', position: {x: 50, y: Math.max(0, ...flow.nodes.map(n => n.position.y)) + 200}, data: {kind: connectionKind, label: connectionName.trim(), subtitle: item.subtitle, category: item.category, table: connectionTable.trim(), batch: 1000, enabled: true}};
-    setWorkspace(current => ({...current, flows: current.flows.map(f => f.id === flow.id ? {...f, nodes: [...f.nodes, node], dirty: true, updatedAt: new Date().toISOString()} : f)}));
-    setDialog(null); notify('数据连接已添加，可进入所属流程编排');
-  };
-  const restoreVersion = (version: FlowVersion) => {
-    const date = new Date().toISOString();
-    const restore = async () => {
-      if (apiReady.current) { try { await updateFlowApi({ id: version.flowId, name: version.name, nodes: version.nodes, edges: version.edges }); } catch { setBackendConnected(false); } }
-      setWorkspace(current => ({...current, flows: current.flows.map(flow => flow.id === version.flowId ? {...flow, name: version.name, nodes: structuredClone(version.nodes), edges: structuredClone(version.edges), running: false, dirty: true, updatedAt: date, logs: [{time: clockTime(), level: 'info' as const, source: '版本管理', message: `已恢复版本 v${version.revision}，流程保持暂停`}, ...flow.logs].slice(0, 100)} : flow)}));
+    function load() {
+      request<Summary[]>('/flows/summary')
+        .then((rows) => {
+          if (current) {
+            setFlows(rows);
+            setLoaded(true);
+          }
+        })
+        .catch(handle);
+    }
+    load();
+    listConnections()
+      .then((rows) => {
+        if (current) setConnections(rows);
+      })
+      .catch(handle);
+    if (page === 'connections')
+      request<Test[]>('/connections/checks')
+        .then((rows) => {
+          if (current) setTests(rows);
+        })
+        .catch(handle);
+    const timer = setInterval(load, 15000);
+    return () => {
+      current = false;
+      clearInterval(timer);
     };
-    void restore();
-    setVersionDetail(null); openFlow(version.flowId); notify(`已恢复 v${version.revision}，保存后将生成新版本`);
+  }, [retry, page]);
+  useEffect(() => {
+    let current = true;
+    if (page === 'edit' && id)
+      getFlow(id)
+        .then((flow) => {
+          if (current) setActive(flow);
+        })
+        .catch((e) => {
+          if (current) fail(e);
+        });
+    else setActive(undefined);
+    return () => {
+      current = false;
+    };
+  }, [id, page, retry]);
+  useEffect(() => {
+    const timer = setTimeout(() => setNotice(''), 3500);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  const open = (key: string) => {
+    location.hash = 'edit/' + key;
   };
-
-  return <div className="app-shell">
-    <aside className="sidebar simplified-sidebar">
-      <a href="#" className="brand" onClick={event => {event.preventDefault(); navigate('flows');}}><span className="brand-mark"><span/><span/><span/></span><span>tap<span className="brand-light">flow</span><i/></span></a>
-      <div className="workspace-select"><span className="workspace-avatar">T</span><span>默认工作空间<small>Workspace</small></span><ChevronDown size={14}/></div>
-      <div className="nav-caption">工作空间 <span>WORKSPACE</span></div>
-      <nav className="main-nav">{(Object.keys(pageInfo) as Exclude<Page, 'editor'>[]).map(key => {const NavIcon = pageInfo[key].icon; return <button title={pageInfo[key].title} key={key} className={page === key || (page === 'editor' && key === 'flows') ? 'active' : ''} onClick={() => navigate(key)}><NavIcon size={18}/><span>{pageInfo[key].title}</span>{key === 'flows' && <span className="nav-count">{String(workspace.flows.length).padStart(2, '0')}</span>}</button>;})}</nav>
-    </aside>
-    <main className="main-content">
-      <header className="topbar"><div className="breadcrumbs"><span>工作空间</span><ChevronRight size={14}/><strong>{info.title}</strong>{page === 'editor' && <><ChevronRight size={14}/><span>{activeFlow?.name}</span></>}</div><div className="topbar-actions"><span className="environment"><i/>{backendConnected ? '后端已连接' : '本地降级模式'}</span><span className="topbar-separator"/><button className="topbar-help" onClick={() => setDialog('help')}>使用指南<ArrowUpRight size={13}/></button><span className="top-avatar">L</span></div></header>
-      {page === 'editor' && activeFlow ? <ReactFlowProvider key={activeFlow.id}><FlowEditor flow={activeFlow} initialNodeId={initialNodeId} onBack={() => navigate('flows')} onDraft={onDraft} onSave={onSave} onVersions={() => showVersions(activeFlow.id)}/></ReactFlowProvider> : <section className="management-page">
-        <div className="management-heading"><div><span className="eyebrow">{info.english}</span><div className="management-title"><span><Icon size={23}/></span><h1>{info.title}</h1></div><p>{info.subtitle}</p></div><div className="management-heading-actions">{page === 'flows' ? <button className="button button-primary" onClick={() => {setNewName(''); setDialog('new');}}><Plus size={16}/>新建数据流</button> : page === 'connections' ? <button className="button button-primary" disabled={!workspace.flows.length} onClick={() => {setConnectionFlow(workspace.flows[0]?.id || ''); setConnectionName(''); setConnectionTable(''); setConnectionKind('mysql'); setDialog('connection');}}><Plus size={16}/>添加连接</button> : <span className="demo-pill"><Radio size={13}/>{page === 'monitoring' ? '模拟指标 · 实时更新' : '每次保存，生成一个版本'}</span>}</div></div>
-        <div className="list-statistics">
-          {page === 'flows' && <><ListStat label="全部数据流" value={workspace.flows.length} icon={<Workflow size={19}/>} note="集中管理，按需编排"/><ListStat label="正在运行" value={runningCount} icon={<Activity size={19}/>} note="模拟任务持续运行" green/><ListStat label="数据连接" value={connectionRows.length} icon={<Database size={19}/>} note="连接数据源与目标"/></>}
-          {page === 'connections' && <><ListStat label="全部连接" value={connectionRows.length} icon={<Database size={19}/>} note="统一查看连接配置"/><ListStat label="数据源" value={connectionRows.filter(r => r.node.data.category === '数据源').length} icon={<Radio size={19}/>} note="采集与读取业务数据" green/><ListStat label="数据目标" value={connectionRows.filter(r => r.node.data.category === '数据目标').length} icon={<ArrowRight size={19}/>} note="写入与分析数据"/></>}
-          {page === 'monitoring' && <><ListStat label="运行中任务" value={runningCount} icon={<Activity size={19}/>} note="演示环境实时模拟" green/><ListStat label="累计读取" value={compact(workspace.flows.reduce((sum, flow) => sum + sourceTotal(flow), 0))} icon={<Database size={19}/>} note="记录 / 条"/><ListStat label="当前吞吐量" value={number(workspace.flows.reduce((sum, flow) => sum + sourceRate(flow), 0))} icon={<Radio size={19}/>} note="记录 / 秒"/></>}
-          {page === 'versions' && <><ListStat label="已保存版本" value={workspace.versions.length} icon={<Layers size={19}/>} note="保留每一次配置快照"/><ListStat label="已归档数据流" value={new Set(workspace.versions.map(v => v.flowId)).size} icon={<GitBranch size={19}/>} note="按数据流管理历史" green/><ListStat label="最近保存" value={workspace.versions.length ? new Date(workspace.versions[0].savedAt).toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit'}) : '—'} icon={<Clock3 size={19}/>} note={workspace.versions.length ? new Date(workspace.versions[0].savedAt).toLocaleDateString('zh-CN') : '保存流程后生成版本'}/></>}
+  async function perform(action: () => Promise<unknown>, note = '操作完成') {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await action();
+      setNotice(note);
+      refresh();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function create(name: string, nodes: FlowNode[] = [], edges: WorkspaceFlow['edges'] = []) {
+    const flow = await createFlow({ name, nodes, edges });
+    setCreating(false);
+    open(flow.id);
+  }
+  async function importFile(file: File) {
+    const input = JSON.parse(await file.text());
+    const { nodes, edges } = input.graphDefinition || input;
+    if (
+      !Array.isArray(nodes) ||
+      !Array.isArray(edges) ||
+      nodes.some(
+        (n) =>
+          !catalog.some((c) => c.kind === n.data?.kind) ||
+          !Number.isFinite(n.position?.x) ||
+          !Number.isFinite(n.position?.y) ||
+          typeof n.id !== 'string' ||
+          typeof n.data?.label !== 'string' ||
+          typeof n.data?.table !== 'string' ||
+          !['数据源', '数据处理', '数据目标'].includes(n.data.category),
+      )
+    )
+      throw Error('请使用 TapFlow 导出的文件');
+    for (const n of nodes) {
+      if (
+        ['filter', 'transform'].includes(n.data.kind) ||
+        connections.some((c) => c.id === n.data.connectionId && c.kind === n.data.kind)
+      )
+        continue;
+      const choices = connections.filter((c) => c.kind === n.data.kind);
+      if (!choices.length) throw Error('请先创建 ' + titleOf(n.data.kind) + ' 连接');
+      const found = choices.find((c) => c.name === n.data.label) || choices[0];
+      const name = prompt(
+        '为 ' + n.data.label + ' 选择连接，输入名称 ' + choices.map((c) => c.name).join('、'),
+        found.name,
+      );
+      const match = choices.find((c) => c.name === name);
+      if (!match) throw Error('未选择匹配的连接');
+      n.data.connectionId = match.id;
+    }
+    await create(input.name || '导入流程', nodes, edges);
+  }
+  async function action(row: Summary, op: string) {
+    const path = '/flows/' + row.id;
+    if (op === 'delete' && !confirm('永久删除 ' + row.name + ' 及所有版本和执行记录？')) return;
+    if (op === 'archive' && !confirm('归档 ' + row.name + ' 并暂停调度？')) return;
+    if (
+      op === 'run' &&
+      !confirm('运行已发布的 v' + row.revision + '？数据库和 Kafka 追加写入，文件覆盖同名目标。')
+    )
+      return;
+    await perform(async () => {
+      if (op === 'delete') return send(path, undefined, 'DELETE');
+      if (op === 'archive' || op === 'restore')
+        return send(path + '/archive?value=' + (op === 'archive'), undefined, 'PUT');
+      if (op === 'run') return send(path + '/run');
+      if (op === 'pause')
+        return send(path + '/pause?value=' + (row.status !== 'PAUSED'), undefined, 'PUT');
+      const source = await getFlow(row.id);
+      if (op === 'copy') return create(source.name.slice(0, 115) + ' 副本', source.nodes, source.edges);
+      if (op === 'export') return exportGraph(source);
+      const value = prompt(
+        op === 'rename' ? '流程名称' : '文件夹 / 标签',
+        op === 'rename' ? source.name : row.description || '',
+      );
+      if (value === null) return;
+      await send(
+        path,
+        {
+          name: op === 'rename' ? value.trim() : source.name,
+          description: op === 'folder' ? value : row.description,
+          expectedUpdatedAt: source.updatedAt,
+          graphDefinition: { schemaVersion: 1, nodes: source.nodes, edges: source.edges },
+        },
+        'PUT',
+      );
+    });
+  }
+  function template(kind: 'filter' | 'transform') {
+    const source = connections[0],
+      target = connections[1] || source;
+    if (!source) {
+      setEditing(null);
+      return;
+    }
+    const nodes: FlowNode[] = [source, { name: titleOf(kind), kind, id: undefined }, target].map(
+      (item, i) => ({
+        id: createId(),
+        type: 'processor',
+        position: { x: i * 300, y: 120 },
+        data: {
+          kind: item.kind,
+          label: item.name,
+          subtitle: titleOf(item.kind),
+          connectionId: item.id,
+          category: ['数据源', '数据处理', '数据目标'][i],
+          table: '',
+          fileFormat: 'CSV',
+          batch: 1000,
+          enabled: true,
+        },
+      }),
+    );
+    perform(() =>
+      create(
+        titleOf(kind) + '模板',
+        nodes,
+        nodes
+          .slice(1)
+          .map((n, i) => ({
+            id: createId(),
+            source: nodes[i].id,
+            target: n.id,
+            type: 'dataflow',
+            data: { label: '数据传输' },
+          })),
+      ),
+    );
+  }
+  const current = navigation.find((n) => n.id === page) || navigation[1];
+  const rows = flows
+    .filter((f) => f.archived === (page === 'archive'))
+    .sort((a, b) =>
+      sort === 'name'
+        ? a.name.localeCompare(b.name)
+        : sort === 'createdAt'
+          ? b.createdAt.localeCompare(a.createdAt)
+          : b.updatedAt.localeCompare(a.updatedAt),
+    );
+  const visible =
+    page === 'archive'
+      ? rows
+      : rows.filter(
+          (f) =>
+            (!filter || (filter === 'stars' ? stars.includes(f.id) : f.status === filter)) &&
+            (!folder || f.description === folder),
+        );
+  const references = (c: DataConnection) =>
+    flows.filter((f) => components(f).some((n) => n.connectionId === c.id));
+  const feedback = (
+    <>
+      {error && (
+        <div className="issue" role="alert">
+          {error} <button onClick={refresh}>重试加载</button>
+          <button onClick={() => setError('')}>关闭</button>
         </div>
-        {page === 'flows' && <ManagementTable key="flows" rows={workspace.flows} title="数据流列表" rowKey={flow => flow.id} searchText={flow => `${flow.name} ${flow.id}`} placeholder="搜索数据流名称或 ID" emptyText="还没有数据流" filters={[{key: 'status', label: '运行状态', options: statusOptions, value: flowStatus}]} columns={[
-          {key: 'name', title: '数据流名称 / ID', render: flow => <div className="table-identity"><span className="table-icon"><Workflow size={19}/></span><div><button className="table-name" onClick={() => openFlow(flow.id)}>{flow.name}</button><small title={flow.id}>{flow.id}</small></div></div>},
-          {key: 'status', title: '状态', render: flow => <FlowStatus flow={flow}/>},
-          {key: 'nodes', title: '节点 / 连线', render: flow => <span className="table-number">{flow.nodes.length}<span> / </span>{flow.edges.length}</span>},
-          {key: 'mode', title: '运行模式', render: () => <span className="table-mode"><Radio size={12}/>实时同步</span>},
-          {key: 'date', title: '更新时间', render: flow => <span className="table-date">{formatDate(flow.updatedAt)}</span>},
-          {key: 'actions', title: '操作', className: 'table-actions-cell', render: flow => <div className="table-actions"><button onClick={() => openFlow(flow.id)}>打开编排<ArrowUpRight size={12}/></button><button onClick={() => showVersions(flow.id)}>版本</button><button onClick={() => toggleFlow(flow)}>{flow.running ? '暂停' : '启动'}</button></div>},
-        ]}/>}
-        {page === 'connections' && <ManagementTable key="connections" rows={connectionRows} title="连接列表" rowKey={row => row.id} searchText={row => `${row.node.data.label} ${row.node.data.table} ${row.flow.name}`} placeholder="搜索连接名称、数据表或流程" emptyText="还没有数据连接" filters={[{key: 'kind', label: '连接类型', options: catalog.filter(c => c.category !== '数据处理').map(c => ({value: c.kind, label: c.name})), value: row => row.node.data.kind}, {key: 'flow', label: '所属流程', options: flowOptions, value: row => row.flow.id}]} columns={[
-          {key: 'name', title: '连接名称', render: row => <div className="table-identity"><ConnectorIcon kind={row.node.data.kind} size={19}/><div><button className="table-name" onClick={() => openFlow(row.flow.id, row.node.id)}>{row.node.data.label}</button><small>{catalog.find(c => c.kind === row.node.data.kind)?.name}</small></div></div>},
-          {key: 'category', title: '角色', render: row => <span className="table-role">{row.node.data.category}</span>},
-          {key: 'table', title: '数据表 / Topic', render: row => <code className="table-code">{row.node.data.table || '待配置'}</code>},
-          {key: 'flow', title: '所属流程', render: row => <button className="table-link muted" onClick={() => openFlow(row.flow.id)}>{row.flow.name}</button>},
-          {key: 'status', title: '配置状态', render: row => <span className={`status-badge ${row.node.data.enabled ? '' : 'paused'}`}><i/>{row.node.data.enabled ? '已启用' : '已禁用'}</span>},
-          {key: 'actions', title: '操作', className: 'table-actions-cell', render: row => <div className="table-actions"><button onClick={() => openFlow(row.flow.id, row.node.id)}>配置连接<ArrowUpRight size={12}/></button></div>},
-        ]}/>}
-        {page === 'monitoring' && <ManagementTable key="monitoring" rows={workspace.flows} title="运行任务" rowKey={flow => flow.id} searchText={flow => `${flow.name} ${flow.id}`} placeholder="搜索数据流名称或 ID" emptyText="还没有运行任务" filters={[{key: 'status', label: '运行状态', options: statusOptions, value: flowStatus}]} columns={[
-          {key: 'name', title: '数据流名称', render: flow => <div className="table-identity"><span className="table-icon"><Activity size={18}/></span><div><button className="table-name" onClick={() => openFlow(flow.id)}>{flow.name}</button><small>{flow.logs[0]?.message || '等待运行'}</small></div></div>},
-          {key: 'status', title: '运行状态', render: flow => <FlowStatus flow={flow}/>},
-          {key: 'records', title: '累计读取 / 条', render: flow => <span className="table-number">{number(sourceTotal(flow))}</span>},
-          {key: 'rate', title: '吞吐量 / 条·s⁻¹', render: flow => <span className="table-number green-text">{number(sourceRate(flow))}</span>},
-          {key: 'duration', title: '运行时长', render: flow => <span className="table-number">{runDuration(flow.elapsed)}</span>},
-          {key: 'actions', title: '操作', className: 'table-actions-cell', render: flow => <div className="table-actions"><button onClick={() => openFlow(flow.id)}>查看详情</button><button onClick={() => toggleFlow(flow)}>{flow.running ? <Pause size={12}/> : <Play size={12}/>} {flow.running ? '暂停' : '启动'}</button></div>},
-        ]}/>}
-        {page === 'versions' && <ManagementTable key={`versions-${versionFilter}`} rows={workspace.versions} title="历史版本" rowKey={version => version.id} searchText={version => `${version.name} v${version.revision} ${version.id}`} placeholder="搜索数据流名称或版本号" emptyText="还没有保存的版本" initialFilters={{flow: versionFilter}} filters={[{key: 'flow', label: '所属流程', options: flowOptions, value: version => version.flowId}]} columns={[
-          {key: 'version', title: '版本', render: version => <div className="table-identity"><span className="table-icon"><GitBranch size={19}/></span><div><button className="table-name" onClick={() => setVersionDetail(version)}>v{version.revision}.0</button><small>配置快照</small></div></div>},
-          {key: 'flow', title: '数据流名称', render: version => <button className="table-link muted" onClick={() => openFlow(version.flowId)}>{version.name}</button>},
-          {key: 'nodes', title: '节点 / 连线', render: version => <span className="table-number">{version.nodes.length}<span> / </span>{version.edges.length}</span>},
-          {key: 'date', title: '保存时间', render: version => <span className="table-date">{formatDate(version.savedAt)}</span>},
-          {key: 'source', title: '保存方式', render: () => <span className="table-mode"><Save size={12}/>手动保存</span>},
-          {key: 'actions', title: '操作', className: 'table-actions-cell', render: version => <div className="table-actions"><button onClick={() => setVersionDetail(version)}>查看版本</button><button onClick={() => setVersionDetail(version)}>恢复</button></div>},
-        ]}/>}
-        <div className="management-footnote"><span><span className="small-green-dot"/>工作空间草稿自动暂存</span><span>{page === 'connections' ? '连接配置为演示，尚未连接真实数据库' : page === 'versions' ? '版本快照保存在当前浏览器中' : '当前为本地演示环境，运行指标为模拟数据'}</span></div>
-      </section>}
-      <footer className="statusbar"><span><i className="small-green-dot"/>{backendConnected ? '后端服务已连接' : '本地降级模式'}<span className="footer-divider"/>TapFlow</span><span>TapFlow<span className="footer-divider"/>让数据，自由流动</span></footer>
-    </main>
-    {dialog === 'new' && <Dialog title="创建数据流" onClose={() => setDialog(null)}><form onSubmit={event => {event.preventDefault(); createFlow();}}><p className="modal-description">新的数据流将独立保存，你可以随时在列表中切换。</p><label className="form-label">流程名称<input autoFocus required maxLength={40} placeholder="例如：客户数据实时同步" value={newName} onChange={event => setNewName(event.target.value)}/></label><div className="modal-actions"><button className="button button-light" type="button" onClick={() => setDialog(null)}>取消</button><button className="button button-primary" disabled={!newName.trim()} type="submit">创建并编排<ArrowRight size={15}/></button></div></form></Dialog>}
-    {dialog === 'connection' && <Dialog title="添加数据连接" onClose={() => setDialog(null)}><form onSubmit={event => {event.preventDefault(); addConnection();}}><p className="modal-description">配置一个数据源或目标，添加到指定数据流。</p><label className="form-label">连接名称<input autoFocus required maxLength={30} placeholder="例如：客户业务数据库" value={connectionName} onChange={event => setConnectionName(event.target.value)}/></label><label className="form-label">连接类型<select value={connectionKind} onChange={event => setConnectionKind(event.target.value as NodeKind)}>{catalog.filter(c => c.category !== '数据处理').map(c => <option key={c.kind} value={c.kind}>{c.name} · {c.category}</option>)}</select></label><label className="form-label">所属流程<select value={connectionFlow} onChange={event => setConnectionFlow(event.target.value)}>{flowOptions.map(option => <option value={option.value} key={option.value}>{option.label}</option>)}</select></label><label className="form-label">数据表 / Topic<input placeholder="schema.table 或 topic 名称" value={connectionTable} onChange={event => setConnectionTable(event.target.value)}/></label><div className="modal-actions"><button type="button" className="button button-light" onClick={() => setDialog(null)}>取消</button><button className="button button-primary" type="submit" disabled={!connectionName.trim() || !connectionFlow}><Plus size={14}/>添加连接</button></div></form></Dialog>}
-    {dialog === 'help' && <Dialog title="从列表到编排，井然有序" onClose={() => setDialog(null)}><div className="guide-steps">{[{icon: Workflow, title: '管理数据流', text: '通过关键词与状态查询数据流，点击名称或「打开编排」进入完整流程。新建流程独立保存，不会覆盖已有流程。'}, {icon: Plus, title: '添加节点', text: '在编排页打开「添加节点」，点击组件或直接拖入画布。新增节点会自动选中，点击右侧配置即可编辑。'}, {icon: Activity, title: '观察与保存', text: '连线显示传输方向、累计条数和实时速率。运行监控可集中启动或暂停任务；保存流程后会生成历史版本。'}, {icon: FileClock, title: '查询与恢复', text: '四个管理页面均支持条件查询、重置和分页。版本记录中可查看配置快照并恢复，恢复的流程保持暂停。'}].map(step => <div className="guide-step" key={step.title}><span><step.icon size={20}/></span><div><h3>{step.title}</h3><p>{step.text}</p></div></div>)}</div><button className="button button-primary full-width" onClick={() => setDialog(null)}>开始使用<ArrowRight size={15}/></button></Dialog>}
-    {versionDetail && <Dialog title={`版本 v${versionDetail.revision}.0`} onClose={() => setVersionDetail(null)}><p className="modal-description">{versionDetail.name}<br/>保存于 {formatDate(versionDetail.savedAt)}</p><div className="version-summary"><span><Workflow size={16}/>{versionDetail.nodes.length} 个节点</span><span><GitBranch size={16}/>{versionDetail.edges.length} 条连接</span></div><div className="version-node-list">{versionDetail.nodes.map(node => <div key={node.id}><ConnectorIcon kind={node.data.kind} size={17}/><span><strong>{node.data.label}</strong><small>{node.data.table || node.data.subtitle}</small></span><span className="table-role">{node.data.category}</span></div>)}{!versionDetail.nodes.length && <p>该版本为空白流程。</p>}</div><div className="info-note">恢复将替换此流程的当前草稿并暂停运行。已有历史版本会保留，保存后将生成新版本。</div><div className="modal-actions"><button className="button button-light" onClick={() => setVersionDetail(null)}>关闭</button><button className="button button-primary" onClick={() => restoreVersion(versionDetail)}><FileClock size={14}/>恢复此版本</button></div></Dialog>}
-    {toast && <div role="status" className="toast"><span><Check size={14}/></span>{toast}<button title="关闭提示" onClick={() => setToast('')}><X size={14}/></button></div>}
-  </div>;
+      )}
+      {notice && (
+        <div className="toast" role="status">
+          {notice}
+        </div>
+      )}
+    </>
+  );
+  const dialog = editing !== undefined && (
+    <ConnectionDialog
+      initial={editing || undefined}
+      onClose={() => setEditing(undefined)}
+      onCreated={(connection) => {
+        setConnections((old) => [...old.filter((c) => c.id !== connection.id), connection]);
+        setEditing(undefined);
+        setNotice('连接已保存');
+        if (page !== 'edit') refresh();
+      }}
+    />
+  );
+  if (page === 'edit')
+    return (
+      <div className="app-shell studio">
+        {feedback}
+        {active?.id === id && active ? (
+          <Suspense fallback={<p>加载编排…</p>}>
+            <ReactFlowProvider key={id}>
+              <FlowEditor
+                flow={active}
+                connections={connections}
+                onBack={() => (location.hash = 'flows')}
+                onConnection={() => setEditing(null)}
+                summary={flows.find((f) => f.id === id)}
+                refresh={refresh}
+              />
+            </ReactFlowProvider>
+          </Suspense>
+        ) : (
+          <a href="#flows">返回数据流列表</a>
+        )}
+        {dialog}
+      </div>
+    );
+  return (
+    <div className="app-shell console">
+      <aside className="sidebar simplified-sidebar">
+        <a href="#home" className="brand">
+          <span className="brand-mark">
+            <span />
+            <span />
+            <span />
+          </span>
+          <span>
+            tap<span className="brand-light">flow</span>
+            <i />
+          </span>
+        </a>
+        <nav className="main-nav">
+          {navigation.map(({ id: key, title, icon: Icon }, i) => (
+            <div key={key}>
+              {[1, 4, 6].includes(i) && (
+                <div className="nav-caption">{i === 1 ? '数据开发' : i === 4 ? '运维中心' : '管理'}</div>
+              )}
+              <button
+                title={title}
+                className={page === key ? 'active' : ''}
+                onClick={() => (location.hash = key)}
+              >
+                <Icon size={18} />
+                <span>{title}</span>
+              </button>
+            </div>
+          ))}
+        </nav>
+      </aside>
+      <main className="main-content">
+        <section className="management-page">
+          <div className="management-heading">
+            <div className="management-title">
+              <h1>{current.title}</h1>
+            </div>
+            <div className="actions">
+              {page === 'flows' && (
+                <>
+                  <input
+                    hidden
+                    type="file"
+                    accept=".json"
+                    ref={upload}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) perform(() => importFile(file));
+                      e.target.value = '';
+                    }}
+                  />
+                  <button className="button button-light" onClick={() => upload.current?.click()}>
+                    <Upload size={15} />
+                    导入 JSON
+                  </button>
+                  <button
+                    className="button button-primary"
+                    onClick={() => {
+                      setName('');
+                      setCreating(true);
+                    }}
+                  >
+                    <Plus size={15} />
+                    新建数据流
+                  </button>
+                </>
+              )}
+              {page === 'connections' && (
+                <button className="button button-primary" onClick={() => setEditing(null)}>
+                  添加连接
+                </button>
+              )}
+            </div>
+          </div>
+          {feedback}
+          {page === 'home' && (
+            <section className="recents">
+              <h3>最近编辑</h3>
+              {rows.slice(0, 5).map((f) => (
+                <a key={f.id} href={'#edit/' + f.id}>
+                  {f.name}
+                </a>
+              ))}
+              <a href="#flows">全部数据流 →</a>
+            </section>
+          )}
+          {['home', 'runs', 'alerts'].includes(page) && (
+            <Operations key={page} home={page === 'home'} alerts={page === 'alerts'} refresh={refresh} />
+          )}
+          {page === 'templates' && (
+            <div className="summary-cards">
+              {(['filter', 'transform'] as const).map((kind) => (
+                <button key={kind} onClick={() => template(kind)}>
+                  数据源 → {titleOf(kind)} → 数据目标
+                  <b>{connections.length ? '使用模板' : '先创建连接'}</b>
+                </button>
+              ))}
+            </div>
+          )}
+          {page === 'settings' && (
+            <section className="recents">
+              <h3>当前工作区</h3>
+              <p>
+                {flows.length} 个数据流 · {connections.length} 个连接
+              </p>
+              <label>
+                草稿自动保存间隔{' '}
+                <select
+                  defaultValue={localStorage.getItem('delay') || '2'}
+                  onChange={(e) => localStorage.setItem('delay', e.target.value)}
+                >
+                  {[1, 2, 5, 10].map((v) => (
+                    <option key={v} value={v}>
+                      {v} 秒
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </section>
+          )}
+          {!loaded && !error && <p>正在加载工作区…</p>}
+          {loaded && ['flows', 'archive'].includes(page) && (
+            <>
+              {page === 'flows' && (
+                <div className="summary-cards">
+                  {['', 'RUNNING', 'FAILED', 'stars'].map((key, i) => (
+                    <button
+                      key={key}
+                      className={filter === key ? 'chosen' : ''}
+                      onClick={() => {
+                        setFilter(key);
+                        sessionStorage.setItem('flowFilter', key);
+                      }}
+                    >
+                      {['全部流程', '运行中', '执行失败', '我的收藏'][i]}
+                      <b>
+                        {
+                          rows.filter(
+                            (f) => !key || (key === 'stars' ? stars.includes(f.id) : f.status === key),
+                          ).length
+                        }
+                      </b>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <ManagementTable
+                key={page}
+                title={page === 'flows' ? '数据流列表' : '已归档流程'}
+                rows={visible}
+                rowKey={(f) => f.id}
+                searchText={(f) => f.name + ' ' + f.id + ' ' + f.description}
+                placeholder="流程名称、标签或 ID"
+                emptyText="没有符合条件的数据流"
+                action={
+                  <div className="actions">
+                    {selected.length > 0 && page === 'flows' && (
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          const op = e.target.value;
+                          if (!confirm('确认批量操作选中的 ' + selected.length + ' 个流程？')) return;
+                          perform(async () => {
+                            const results = await Promise.allSettled(
+                              selected.map((key) =>
+                                send(
+                                  '/flows/' + key + '/' + op,
+                                  undefined,
+                                  op === 'run' ? 'POST' : 'PUT',
+                                ),
+                              ),
+                            );
+                            const failed = selected.filter((_, i) => results[i].status === 'rejected');
+                            setSelected(failed);
+                            refresh();
+                            if (failed.length) throw Error(failed.length + ' 个流程未完成，已保留选中');
+                          });
+                        }}
+                      >
+                        <option value="" disabled>
+                          批量操作 ({selected.length})
+                        </option>
+                        <option value="run">运行已发布版本</option>
+                        <option value="pause?value=true">暂停调度</option>
+                        <option value="archive?value=true">归档</option>
+                      </select>
+                    )}
+                    <select
+                      value={folder}
+                      onChange={(e) => {
+                        setFolder(e.target.value);
+                        sessionStorage.setItem('flowFolder', e.target.value);
+                      }}
+                    >
+                      <option value="">全部文件夹</option>
+                      {[...new Set(rows.map((f) => f.description).filter(Boolean))].map((v) => (
+                        <option key={v}>{v}</option>
+                      ))}
+                    </select>
+                    <select
+                      value={sort}
+                      onChange={(e) => {
+                        setSort(e.target.value);
+                        sessionStorage.setItem('order', e.target.value);
+                      }}
+                    >
+                      <option value="updatedAt">最近更新</option>
+                      <option value="createdAt">最近创建</option>
+                      <option value="name">名称排序</option>
+                    </select>
+                  </div>
+                }
+                filters={[
+                  {
+                    key: 'status',
+                    label: '状态',
+                    options: Object.entries(statusNames).map(([value, label]) => ({ value, label })),
+                    value: (f) => f.status,
+                  },
+                  ...['数据源', '数据目标'].map((role) => ({
+                    key: role,
+                    label: role,
+                    options,
+                    value: (f: Summary) => kinds(f, role),
+                  })),
+                ]}
+                columns={[
+                  {
+                    key: 'name',
+                    title: '数据流',
+                    render: (f) => (
+                      <div className="identity">
+                        {!f.archived && (
+                          <>
+                            <input
+                              type="checkbox"
+                              aria-label={'选择' + f.name}
+                              checked={selected.includes(f.id)}
+                              onChange={(e) =>
+                                setSelected(
+                                  e.target.checked
+                                    ? [...selected, f.id]
+                                    : selected.filter((x) => x !== f.id),
+                                )
+                              }
+                            />
+                            <button
+                              title="收藏"
+                              onClick={() => {
+                                const next = stars.includes(f.id)
+                                  ? stars.filter((x) => x !== f.id)
+                                  : [...stars, f.id];
+                                setStars(next);
+                                localStorage.setItem('stars', JSON.stringify(next));
+                              }}
+                            >
+                              <Star size={15} fill={stars.includes(f.id) ? '#ffa928' : 'none'} />
+                            </button>
+                          </>
+                        )}
+                        <div>
+                          <button className="table-name" onClick={() => open(f.id)}>
+                            {f.name}
+                          </button>
+                          <small>{f.description || formatDate(f.updatedAt)}</small>
+                        </div>
+                      </div>
+                    ),
+                  },
+                  ...['数据源', '数据目标'].map((role) => ({
+                    key: role,
+                    title: role,
+                    render: (f: Summary) => kinds(f, role).map(titleOf).join(' / ') || '—',
+                  })),
+                  { key: 'state', title: '状态', render: (f) => <Badge status={f.status} /> },
+                  {
+                    key: 'schedule',
+                    title: '调度 / 最近运行',
+                    render: (f) => (
+                      <div>
+                        {(f.minutes ? f.minutes + ' 分钟' : f.revision ? '手动' : '—') +
+                          (components(f).some((n) => n.increment)
+                            ? ' · 增量'
+                            : f.revision
+                              ? ' · 全量'
+                              : '')}
+                        <small>{formatDate(f.lastRun || '')}</small>
+                      </div>
+                    ),
+                  },
+                  {
+                    key: 'action',
+                    title: '操作',
+                    render: (f) => (
+                      <div className="table-actions">
+                        {f.archived ? (
+                          <>
+                            <button onClick={() => action(f, 'restore')}>还原</button>
+                            <button onClick={() => action(f, 'delete')}>删除</button>
+                          </>
+                        ) : (
+                          <>
+                            <button onClick={() => open(f.id)}>编辑</button>
+                            {f.revision && (
+                              <button onClick={() => action(f, f.status === 'PAUSED' ? 'pause' : 'run')}>
+                                {f.status === 'PAUSED' ? '恢复' : '运行'}
+                              </button>
+                            )}
+                            <select
+                              aria-label="流程操作"
+                              value=""
+                              onChange={(e) => action(f, e.target.value)}
+                            >
+                              <option value="" disabled>
+                                更多
+                              </option>
+                              <option value="copy">复制</option>
+                              <option value="rename">重命名</option>
+                              <option value="folder">移动到文件夹</option>
+                              <option value="export">导出 JSON</option>
+                              {f.revision && (
+                                <option value="pause">
+                                  {f.status === 'PAUSED' ? '恢复' : '暂停'}调度
+                                </option>
+                              )}
+                              <option value="archive">归档</option>
+                            </select>
+                          </>
+                        )}
+                      </div>
+                    ),
+                  },
+                ]}
+              />
+            </>
+          )}
+          {page === 'connections' && (
+            <ManagementTable
+              title="连接列表"
+              rows={connections}
+              rowKey={(c) => c.id}
+              searchText={(c) => c.name + connectionLocation(c) + c.database}
+              filters={[{ key: 'kind', label: '类型', options, value: (c) => c.kind }]}
+              placeholder="搜索连接名称或位置"
+              emptyText="还没有数据连接"
+              columns={[
+                {
+                  key: 'name',
+                  title: '名称',
+                  render: (c) => (
+                    <div className="identity">
+                      <ConnectorIcon kind={c.kind} />
+                      {c.name}
+                      <small>{connectionNames[c.kind]}</small>
+                    </div>
+                  ),
+                },
+                {
+                  key: 'location',
+                  title: '位置',
+                  render: (c) => (
+                    <>
+                      {connectionLocation(c)}
+                      <small>
+                        {c.database || c.region} {c.username}
+                      </small>
+                    </>
+                  ),
+                },
+                {
+                  key: 'status',
+                  title: '最近测试',
+                  render: (c) => {
+                    const t = tests.find((t) => t.id === c.id);
+                    return (
+                      <>
+                        {t?.test_result || '未测试'}
+                        <small>{formatDate(t?.tested_at || '')}</small>
+                      </>
+                    );
+                  },
+                },
+                {
+                  key: 'flows',
+                  title: '引用流程',
+                  render: (c) => (
+                    <details>
+                      <summary>{references(c).length} 个</summary>
+                      {references(c).map((f) => (
+                        <a key={f.id} href={'#edit/' + f.id}>
+                          {f.name}
+                        </a>
+                      ))}
+                    </details>
+                  ),
+                },
+                {
+                  key: 'action',
+                  title: '操作',
+                  render: (c) => (
+                    <div className="table-actions">
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          perform(async () => {
+                            const r = await send<{ error?: string }>('/connections/' + c.id + '/test');
+                            refresh();
+                            if (r.error) throw Error(r.error);
+                          }, '连接正常')
+                        }
+                      >
+                        测试
+                      </button>
+                      <button
+                        onClick={() => {
+                          if (
+                            !references(c).length ||
+                            confirm(
+                              '将影响 ' +
+                                references(c)
+                                  .map((f) => f.name)
+                                  .join('、') +
+                                '，继续编辑？',
+                            )
+                          )
+                            setEditing(c);
+                        }}
+                      >
+                        编辑
+                      </button>
+                      <select
+                        aria-label="连接操作"
+                        value=""
+                        onChange={(e) => {
+                          if (e.target.value === 'copy')
+                            setEditing({ ...c, id: '', name: c.name + ' 副本' });
+                          else if (e.target.value === 'metadata')
+                            perform(async () => setTables(await metadata(c.id)));
+                          else if (confirm('删除连接 ' + c.name + '？'))
+                            perform(() => send('/connections/' + c.id, undefined, 'DELETE'));
+                        }}
+                      >
+                        <option value="" disabled>
+                          更多
+                        </option>
+                        <option value="metadata">查看元数据</option>
+                        <option value="copy">复制</option>
+                        <option value="delete">删除</option>
+                      </select>
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          )}
+        </section>
+      </main>
+      {dialog}
+      {tables && (
+        <Dialog title="连接元数据" onClose={() => setTables(undefined)}>
+          {Object.entries(tables).map(([name, fields]) => (
+            <details key={name}>
+              <summary>{name}</summary>
+              {fields.map((f) => (
+                <p key={f.field}>
+                  {f.field} · {f.dtype} {f.pk ? '主键' : ''}
+                </p>
+              ))}
+            </details>
+          ))}
+          {!Object.keys(tables).length && '未发现可用对象'}
+        </Dialog>
+      )}
+      {creating && (
+        <Dialog title="创建数据流" onClose={() => setCreating(false)}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              perform(() => create(newName.trim()));
+            }}
+          >
+            <label className="form-label">
+              流程名称
+              <input
+                autoFocus
+                required
+                maxLength={120}
+                value={newName}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="例如 订单实时同步"
+              />
+            </label>
+            <div className="modal-actions">
+              <button className="button button-primary" disabled={busy || !newName.trim()}>
+                创建并编排
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+    </div>
+  );
 }
-function FlowStatus({flow}: {flow: WorkspaceFlow}) { const status = flowStatus(flow); return <span className={`status-badge ${status === 'running' ? '' : status === 'paused' ? 'paused' : 'draft'}`}><i/>{statusNames[status]}</span>; }
-function ListStat({label, value, icon, note, green = false}: {label: string; value: number | string; icon: React.ReactNode; note: string; green?: boolean}) { return <div className={`list-stat ${green ? 'green' : ''}`}><span className="list-stat-icon">{icon}</span><div><span>{label}</span><strong>{value}</strong></div><small>{note}</small></div>; }

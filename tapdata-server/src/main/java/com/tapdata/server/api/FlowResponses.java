@@ -1,7 +1,7 @@
 package com.tapdata.server.api;
 
 import java.time.OffsetDateTime;
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 public final class FlowResponses {
     private FlowResponses() { }

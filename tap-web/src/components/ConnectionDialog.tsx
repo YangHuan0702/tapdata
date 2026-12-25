@@ -1,0 +1,215 @@
+import { useState } from 'react';
+import { isFileKind } from '../model';
+import Dialog from './Dialog';
+import { createConnection, send, message } from '../api';
+import type { ConnectionKind, DataConnection } from '../api';
+
+const ports = { mysql: 3306, postgres: 5432, warehouse: 8123, kafka: 9092 };
+export const connectionNames = {
+  mysql: 'MySQL',
+  postgres: 'PostgreSQL',
+  warehouse: 'ClickHouse',
+  kafka: 'Kafka',
+  s3: 'Amazon S3',
+  local: '本地文件',
+};
+
+export default function ConnectionDialog({
+  onClose,
+  onCreated,
+  initial,
+}: {
+  initial?: DataConnection;
+  onClose: () => void;
+  onCreated: (value: DataConnection) => void;
+}) {
+  const [kind, setKind] = useState<ConnectionKind>(initial?.kind || 'mysql');
+  const [port, setPort] = useState(String(initial?.port || 3306));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [step, setStep] = useState(initial ? 2 : 1);
+  const [tested, setTested] = useState(false);
+  return (
+    <Dialog
+      title={initial?.id ? '编辑数据连接' : step === 1 ? '选择连接类型' : '填写连接信息'}
+      onClose={onClose}
+    >
+      {step === 1 ? (
+        <div className="connector-grid">
+          {Object.entries(connectionNames).map(([key, label]) => (
+            <button
+              className="button button-light"
+              key={key}
+              onClick={() => {
+                setKind(key as ConnectionKind);
+                setPort(String(ports[key as keyof typeof ports] || ''));
+                setStep(2);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <form
+          onChange={() => setTested(false)}
+          onSubmit={async (event) => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            const field = (name: string) => String(form.get(name) || '').trim();
+            setSaving(true);
+            setError('');
+            try {
+              const config = {
+                kind,
+                port: isFileKind(kind) ? undefined : Number(port),
+                name: field('name'),
+                host: field('host') || undefined,
+                bucket: field('bucket') || undefined,
+                region: field('region') || undefined,
+                rootDirectory: field('rootDirectory') || undefined,
+                database: field('database'),
+                username: field('username'),
+                credentialRef: field('credentialRef'),
+              };
+              if ((event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'test') {
+                const result = await send<{ error?: string }>('/connections/test', config);
+                if (result.error) throw Error(result.error);
+                setTested(true);
+              } else {
+                const saved = await createConnection(config, initial?.id);
+                if (tested) await send('/connections/' + saved.id + '/test').catch(() => {});
+                onCreated(saved);
+              }
+            } catch (e) {
+              setError(message(e));
+            } finally {
+              setSaving(false);
+            }
+          }}
+        >
+          <p className="modal-description">
+            连接可供多个流程复用。文件路径、表名、查询或 Topic 在编排节点中填写。
+          </p>
+          <label className="form-label">
+            连接名称
+            <input name="name" defaultValue={initial?.name} autoFocus required maxLength={120} />
+          </label>
+          <label className="form-label">
+            连接类型
+            <select
+              disabled={!!initial?.id}
+              value={kind}
+              onChange={(event) => {
+                const next = event.target.value as ConnectionKind;
+                setKind(next);
+                setPort(next in ports ? String(ports[next as keyof typeof ports]) : '');
+              }}
+            >
+              {Object.entries(connectionNames).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {kind === 's3' ? (
+            <>
+              <label className="form-label">
+                Bucket 名称
+                <input
+                  name="bucket"
+                  defaultValue={initial?.bucket}
+                  required
+                  maxLength={63}
+                  placeholder="my-data-bucket"
+                />
+              </label>
+              <label className="form-label">
+                区域
+                <input
+                  name="region"
+                  defaultValue={initial?.region}
+                  required
+                  maxLength={64}
+                  placeholder="ap-southeast-1"
+                />
+              </label>
+              <p className="field-hint">S3 连接配置使用运行环境身份。</p>
+            </>
+          ) : kind === 'local' ? (
+            <label className="form-label">
+              服务端根目录
+              <input
+                name="rootDirectory"
+                defaultValue={initial?.rootDirectory}
+                required
+                pattern="/.*"
+                maxLength={1024}
+                placeholder="/data/imports"
+              />
+              <small>填写运行服务可访问的绝对路径。使用容器时填写容器内的挂载路径。</small>
+            </label>
+          ) : (
+            <>
+              <label className="form-label">
+                {kind === 'kafka' ? '引导 Broker 主机' : '主机地址'}
+                <input
+                  name="host"
+                  defaultValue={initial?.host}
+                  required
+                  maxLength={255}
+                  placeholder="主机名或 IP"
+                />
+              </label>
+              <label className="form-label">
+                端口
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={65535}
+                  value={port}
+                  onChange={(event) => setPort(event.target.value)}
+                />
+              </label>
+              {kind !== 'kafka' && (
+                <label className="form-label">
+                  数据库名
+                  <input name="database" defaultValue={initial?.database} required maxLength={128} />
+                </label>
+              )}
+              <label className="form-label">
+                用户名
+                <input name="username" defaultValue={initial?.username} maxLength={128} />
+              </label>
+              <label className="form-label">
+                密码凭据引用（可选）
+                <input
+                  name="credentialRef"
+                  defaultValue={initial?.credentialRef}
+                  pattern="[A-Za-z_][A-Za-z0-9_]*"
+                  maxLength={128}
+                  placeholder="保存密码的环境变量名"
+                />
+              </label>
+            </>
+          )}
+          {tested && <p>连接测试通过</p>}
+          {error && <p role="alert">{error}</p>}
+          <div className="modal-actions">
+            <button type="button" className="button button-light" onClick={onClose}>
+              取消
+            </button>
+            <button value="test" className="button button-light" disabled={saving}>
+              测试连接
+            </button>
+            <button className="button button-primary" disabled={saving}>
+              保存连接
+            </button>
+          </div>
+        </form>
+      )}
+    </Dialog>
+  );
+}

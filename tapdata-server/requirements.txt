@@ -1,0 +1,7 @@
+psycopg2-binary>=2.9,<3
+PyMySQL>=1.1,<2
+clickhouse-connect>=0.8,<2
+kafka-python>=2.2,<4
+boto3>=1.35,<2
+pyarrow>=18,<28
+sqlglot>=26,<40
