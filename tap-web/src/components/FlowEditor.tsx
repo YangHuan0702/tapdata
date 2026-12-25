@@ -622,18 +622,19 @@ export default function FlowEditor({
     }
     notify('已删除，可通过撤销恢复');
   };
+  const connectionRole = from || libraryCategory === '数据目标' ? '数据目标' : '数据源';
   const nodeChoices: NodeChoice[] = [
-    ...connections.flatMap((connection) => {
+    ...connections.map((connection) => {
       const connector = catalog.find((item) => item.kind === connection.kind)!;
-      return ['数据源', '数据目标'].map((category) => ({
-        id: `${connection.id}:${category}`,
+      return {
+        id: connection.id,
         kind: connection.kind,
         name: connection.name,
-        category,
-        subtitle: `${connector.name} · ${category}`,
-        description: `${category} · ${connector.name} · ${connectionLocation(connection)}`,
+        category: connectionRole,
+        subtitle: `${connector.name} · ${connectionRole}`,
+        description: `${connectionRole} · ${connector.name} · ${connectionLocation(connection)}`,
         connection,
-      }));
+      };
     }),
     ...catalog
       .filter((item) => item.category === '数据处理')
@@ -642,7 +643,6 @@ export default function FlowEditor({
   const filteredCatalog = nodeChoices.filter(
     (c) =>
       (!insert || c.category === '数据处理') &&
-      (!from || c.category !== '数据源') &&
       (libraryCategory === '全部组件' || c.category === libraryCategory) &&
       `${c.name} ${c.description}`.toLowerCase().includes(librarySearch.toLowerCase()),
   );
@@ -948,7 +948,7 @@ export default function FlowEditor({
               }}
               onDrop={(e) => {
                 e.preventDefault();
-                const item = nodeChoices.find(
+                const item = filteredCatalog.find(
                   (c) => c.id === e.dataTransfer.getData('application/tapflow'),
                 );
                 if (item) addNode(item, screenToFlowPosition({ x: e.clientX, y: e.clientY }));
