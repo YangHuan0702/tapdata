@@ -1,1 +1,3 @@
 rootProject.name = 'tapdata-server'
+
+include 'tapdata-run'

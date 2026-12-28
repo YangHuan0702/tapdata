@@ -18,3 +18,6 @@ mybatis-plus:
     map-underscore-to-camel-case: true
 
 spring.web.error.include-message: always
+kubernetes:
+  master-url: https://43.136.81.102:6443
+  kubeconfig: /data/config/kubeconfig
