@@ -7,10 +7,8 @@ TapFlow 后端基础工程，使用 Java 21、Spring Boot、MyBatis-Plus、Gradl
 当前开发环境已准备好 PostgreSQL 数据库和应用账号。默认连接为 `localhost:5432/tapdata`，账号密码为 `tapdata/tapdata`，仅供本地开发使用。其他环境可通过 `DB_URL`、`DB_USERNAME`、`DB_PASSWORD` 覆盖配置。在本目录运行：
 
 ```bash
-python3 -m venv /tmp/tapflow-venv
-/tmp/tapflow-venv/bin/pip install -r requirements.txt
 mkdir -p /tmp/tapflow-data
-TAP_PYTHON=/tmp/tapflow-venv/bin/python TAP_FILE_ROOTS=/tmp/tapflow-data SERVER_PORT=18080 gradle bootRun
+TAP_FILE_ROOTS=/tmp/tapflow-data SERVER_PORT=18080 gradle bootRun
 ```
 
 需要支持 Spring Boot 4 的 Gradle 版本（Gradle 8.14 或更新的 9.x），以及本机 Java 21。
@@ -50,11 +48,10 @@ TAP_PYTHON=/tmp/tapflow-venv/bin/python TAP_FILE_ROOTS=/tmp/tapflow-data SERVER_
 
 ## 执行环境
 
-Spring Boot 从 JAR 读取 worker.py，每次任务启动独立的 Python 进程。建议使用 Python 3.13，最低 3.12。CSV、JSONL 与规则处理使用标准库。自定义 SQL、数据库、Kafka、S3、Parquet 需要 requirements.txt 中的对应模块。使用下面的环境变量限定服务端资源，列表均用英文逗号分隔，默认空列表。
+Java 执行引擎在 Spring Boot 进程内运行。数据库连接使用 JDBC，CSV、JSONL 和本地文件使用 Java 标准库。使用下面的环境变量限定服务端资源，列表均用英文逗号分隔，默认空列表。
 
 | 变量 | 示例 | 用途 |
 | --- | --- | --- |
-| TAP_PYTHON | /tmp/tapflow-venv/bin/python | 执行解释器，默认 python3 |
 | TAP_FILE_ROOTS | /srv/import,/srv/export | 允许的根目录，子目录也可以注册 |
 | TAP_ENDPOINTS | db.internal:5432,broker:9092 | 数据库和 Kafka 引导地址 |
 | TAP_CREDENTIALS | ORDER_READ_PASSWORD | 允许引用的环境变量名，密码由运行环境注入 |
@@ -69,4 +66,4 @@ Spring Boot 从 JAR 读取 worker.py，每次任务启动独立的 Python 进程
 - POST /api/v1/flows/{id}/publish?version=版本ID&minutes=0&start=true 校验快照并发布。0 表示手动，其他值表示固定分钟间隔。start=true 同事务入队。PUT /api/v1/flows/{id}/pause?value=true 暂停后续调度。GET /api/v1/runs 查询最近 250 次执行，alerts=true 查询待确认失败。执行中可请求停止，失败可手动重试。
 - 单次任务上限 10 分钟，单个输入文件最多 64 MiB，单节点最多 10 万行。单进程服务最多并行两条流程，同一流程串行。运行时读取发布版本与当前连接配置。关系库增量字段要求唯一、递增、非空整数，每次取一个批次，仅成功后推进该版本的游标。新版本从头读取。其余来源全量读取，Kafka 每次从最早可用消息开始，适合有界数据。多上游按节点 ID 顺序合并。
 - 数据库和 Kafka 追加写入。文件目标以覆盖方式输出，空结果保留原文件并报告失败。增量模式使用追加目标。写入事务范围限于单个支持事务的数据库目标。停止或重试前请核对已写入的目标，跨目标、分批写入和外部消息可能产生部分结果或重复记录。
-- 在后端目录执行 python3 -B -m unittest discover -s src/test/python -v 可验证批处理逻辑。
+- Java 执行引擎支持 PostgreSQL、MySQL、ClickHouse、Kafka、S3、local 文件、CSV、JSONL 和 Parquet。

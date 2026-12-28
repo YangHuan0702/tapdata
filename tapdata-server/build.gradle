@@ -26,6 +26,13 @@ dependencies {
     compileOnly 'org.projectlombok:lombok'
     annotationProcessor 'org.projectlombok:lombok'
     implementation 'org.postgresql:postgresql'
+    implementation 'com.mysql:mysql-connector-j:9.2.0'
+    implementation 'com.clickhouse:clickhouse-jdbc:0.7.2'
+    implementation 'org.apache.kafka:kafka-clients:3.9.1'
+    implementation platform('software.amazon.awssdk:bom:2.30.38')
+    implementation 'software.amazon.awssdk:s3'
+    implementation 'org.apache.parquet:parquet-avro:1.15.1'
+    implementation 'org.apache.avro:avro:1.12.0'
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
 }
 
