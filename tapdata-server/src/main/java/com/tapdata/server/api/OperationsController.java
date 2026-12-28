@@ -18,13 +18,15 @@ public class OperationsController {
     private final Worker worker;
     private final FlowService flows;
     private final ConnectionController connections;
+    private final JobService jobs;
     private final Semaphore slots = new Semaphore(2);
 
-    public OperationsController(JdbcClient db, Worker worker, FlowService flows, ConnectionController connections) {
+    public OperationsController(JdbcClient db, Worker worker, FlowService flows, ConnectionController connections, JobService jobs) {
         this.db = db;
         this.worker = worker;
         this.flows = flows;
         this.connections = connections;
+        this.jobs = jobs;
     }
 
     @PostMapping("/inspect/{action:preview|validate|format}")
@@ -61,6 +63,12 @@ public class OperationsController {
         int updated = db.sql("UPDATE deployment SET paused=?, next_run=now()+make_interval(mins=>interval_minutes) WHERE flow_id=?")
                 .params(value,id).update();
         if (updated == 0) throw new ResponseStatusException(HttpStatus.CONFLICT,"请先发布版本");
+    }
+
+    @PostMapping("/flows/{id}/submit")
+    Map<String, String> submit(@PathVariable String id) {
+        flows.getFlow(id);
+        return Map.of("flowId", id, "jobName", jobs.submit(id));
     }
 
     @PostMapping("/flows/{id}/run")

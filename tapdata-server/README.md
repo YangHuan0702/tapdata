@@ -67,3 +67,15 @@ Java 执行引擎在 Spring Boot 进程内运行。数据库连接使用 JDBC，
 - 单次任务上限 10 分钟，单个输入文件最多 64 MiB，单节点最多 10 万行。单进程服务最多并行两条流程，同一流程串行。运行时读取发布版本与当前连接配置。关系库增量字段要求唯一、递增、非空整数，每次取一个批次，仅成功后推进该版本的游标。新版本从头读取。其余来源全量读取，Kafka 每次从最早可用消息开始，适合有界数据。多上游按节点 ID 顺序合并。
 - 数据库和 Kafka 追加写入。文件目标以覆盖方式输出，空结果保留原文件并报告失败。增量模式使用追加目标。写入事务范围限于单个支持事务的数据库目标。停止或重试前请核对已写入的目标，跨目标、分批写入和外部消息可能产生部分结果或重复记录。
 - Java 执行引擎支持 PostgreSQL、MySQL、ClickHouse、Kafka、S3、local 文件、CSV、JSONL 和 Parquet。
+
+## Flink 作业提交
+
+`POST /api/v1/flows/{flowId}/submit` 会创建或替换对应的 `FlinkDeployment`。服务端将 `flowId` 作为 `--flow-id` 参数传入 `tapdata-run` 基础 JAR。`tapdata-run` 启动后从 PostgreSQL 的 `flow.graph_definition` 读取流程图，按拓扑顺序构建 `StreamExecutionEnvironment`，最后调用 `execute`。
+
+Flink 作业镜像和 JAR 路径可通过以下配置覆盖：
+
+```yaml
+KUBERNETES_IMAGE=tapdata-run:latest
+KUBERNETES_JAR_URI=local:///opt/flink/usrlib/tapdata-run-0.1.0.jar
+KUBERNETES_NAMESPACE=halosky
+```
