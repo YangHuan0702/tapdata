@@ -35,7 +35,7 @@ public class JobService {
     @Value("${kubernetes.jar-uri:local:///opt/flink/usrlib/tapdata-run-0.1.0.jar}")
     private String jarUri;
 
-    @Value("${kubernetes.entry-class:com.tapdata.run.TapdataRunApplication}")
+    @Value("${kubernetes.entry-class:com.tapdata.run.application.TapdataRunApplication}")
     private String entryClass;
 
     @Value("${spring.datasource.url}")
@@ -63,15 +63,15 @@ public class JobService {
                 "image", image,
                 "flinkVersion", "v1_20",
                 "serviceAccount", "flink",
-                "jobManager", Map.of("resource", Map.of("memory", "64m", "cpu", 1)),
-                "taskManager", Map.of("resource", Map.of("memory", "128m", "cpu", 1), "replicas", 1),
+                "jobManager", Map.of("resource", Map.of("memory", "128m", "cpu", 1)),
+                "taskManager", Map.of("resource", Map.of("memory", "256m", "cpu", 1), "replicas", 1),
                 "job", job
         );
         GenericKubernetesResource deployment = new GenericKubernetesResource();
         deployment.setApiVersion("flink.apache.org/v1beta1");
         deployment.setKind("FlinkDeployment");
         deployment.setMetadata(new ObjectMetaBuilder().withName(name).withNamespace(namespace).build());
-        deployment.setSpec(spec);
+        deployment.setAdditionalProperty("spec", spec);
         kubernetesClient.genericKubernetesResources(FLINK_DEPLOYMENT)
                 .inNamespace(namespace)
                 .resource(deployment)
