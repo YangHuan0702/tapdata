@@ -48,7 +48,7 @@ TAP_FILE_ROOTS=/tmp/tapflow-data TAP_ENDPOINTS=127.0.0.1:5432,localhost:5432 SER
 
 ## 执行环境
 
-Java 执行引擎在 Spring Boot 进程内运行。数据库连接使用 JDBC，CSV、JSONL 和本地文件使用 Java 标准库。使用下面的环境变量限定服务端资源，列表均用英文逗号分隔，默认空列表。
+Java 执行引擎在 Spring Boot 进程内运行。数据库连接使用 JDBC，CSV、JSONL 和本地文件使用 Java 标准库。使用下面的环境变量限定服务端资源，列表均用英文逗号分隔。当前默认关闭白名单卡控，设置 TAP_ENFORCE_ALLOWLIST=true 后启用。
 
 | 变量 | 示例 | 用途 |
 | --- | --- | --- |
@@ -56,6 +56,7 @@ Java 执行引擎在 Spring Boot 进程内运行。数据库连接使用 JDBC，
 | TAP_ENDPOINTS | db.internal:5432,broker:9092 | 数据库和 Kafka 引导地址，未列出的地址会被拒绝 |
 | TAP_CREDENTIALS | ORDER_READ_PASSWORD | 允许 credentialRef 引用的环境变量名，密码由运行环境注入 |
 | TAP_BUCKETS | team-data | 允许的 S3 Bucket，使用运行环境身份 |
+| TAP_ENFORCE_ALLOWLIST | false | 设置为 true 后启用上述地址、Bucket、目录和凭据白名单 |
 
 数据源和目标使用对应连接的权限。自定义查询使用单条 SELECT，数据库源建议采用只读账号。Kafka 支持无认证或 SASL_SSL PLAIN，消息值采用 JSON 对象。运行环境需限制工作台访问范围，当前接口沿用项目的单工作区模式。
 

@@ -48,6 +48,7 @@ public class Worker {
     private final String bucketAllowlist;
     private final String fileRootAllowlist;
     private final String credentialAllowlist;
+    private final boolean enforceAllowlist;
     private final Map<String, Thread> running = new ConcurrentHashMap<>();
     private final Semaphore slots = new Semaphore(6);
 
@@ -55,12 +56,14 @@ public class Worker {
                   @Value("${tap.endpoints:}") String endpointAllowlist,
                   @Value("${tap.buckets:}") String bucketAllowlist,
                   @Value("${tap.file-roots:}") String fileRootAllowlist,
-                  @Value("${tap.credentials:}") String credentialAllowlist) {
+                  @Value("${tap.credentials:}") String credentialAllowlist,
+                  @Value("${tap.security.enforce-allowlist:false}") boolean enforceAllowlist) {
         this.mapper = mapper;
         this.endpointAllowlist = endpointAllowlist;
         this.bucketAllowlist = bucketAllowlist;
         this.fileRootAllowlist = fileRootAllowlist;
         this.credentialAllowlist = credentialAllowlist;
+        this.enforceAllowlist = enforceAllowlist;
     }
 
     public JsonNode cursors(String json) { return mapper.readTree(json); }
@@ -263,13 +266,13 @@ public class Worker {
     private Properties kafkaProperties(Connection c,boolean producer){Properties p=new Properties();p.put(producer?ProducerConfig.BOOTSTRAP_SERVERS_CONFIG:ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG,c.host()+":"+c.port());if (producer) { p.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName()); p.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName()); }if(!producer){p.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG,ByteArrayDeserializer.class.getName());p.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG,ByteArrayDeserializer.class.getName());p.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG,"earliest");p.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG,"false");}if(c.username()!=null&&!c.username().isBlank()){p.put("security.protocol","SASL_SSL");p.put("sasl.mechanism","PLAIN");p.put("sasl.jaas.config","org.apache.kafka.common.security.plain.PlainLoginModule required username=\""+c.username()+"\" password=\""+connectionPassword(c)+"\";");}return p;}
     private void checkEndpoint(Connection c){
         String address=c.host()+":"+c.port();
-        require(allowed(endpointAllowlist).contains(address),"地址未授权，请检查 TAP_ENDPOINTS（当前地址："+address+"）");
+        require(!enforceAllowlist || allowed(endpointAllowlist).contains(address),"地址未授权，请检查 TAP_ENDPOINTS（当前地址："+address+"）");
     }
-    private void checkBucket(Connection c){require(allowed(bucketAllowlist).contains(c.bucket()),"Bucket 未授权，请检查 TAP_BUCKETS");}
+    private void checkBucket(Connection c){require(!enforceAllowlist || allowed(bucketAllowlist).contains(c.bucket()),"Bucket 未授权，请检查 TAP_BUCKETS");}
     private Set<String> allowed(String value){return value==null?Set.of():Arrays.stream(value.split(",")).map(String::trim).filter(x->!x.isBlank()).collect(Collectors.toSet());}
     private Path localPath(Connection c,String key){
         Path root=Path.of(c.rootDirectory()).toAbsolutePath().normalize(), path=root.resolve(key).normalize();
-        require(allowed(fileRootAllowlist).stream().map(x->Path.of(x).toAbsolutePath().normalize()).anyMatch(pathRoot->root.startsWith(pathRoot)),
+        require(!enforceAllowlist || allowed(fileRootAllowlist).stream().map(x->Path.of(x).toAbsolutePath().normalize()).anyMatch(pathRoot->root.startsWith(pathRoot)),
                 "目录未授权，请检查 TAP_FILE_ROOTS");
         require(!Path.of(key).isAbsolute()&&!path.equals(root)&&path.startsWith(root),"文件路径越界");
         return path;
@@ -278,7 +281,7 @@ public class Worker {
         if(c.password()!=null&&!c.password().isBlank()) return c.password();
         String ref=c.credentialRef();
         if(ref==null||ref.isBlank()) return "";
-        require(allowed(credentialAllowlist).contains(ref),"凭据引用未授权，请检查 TAP_CREDENTIALS");
+        require(!enforceAllowlist || allowed(credentialAllowlist).contains(ref),"凭据引用未授权，请检查 TAP_CREDENTIALS");
         return Optional.ofNullable(System.getenv(ref)).orElse("");
     }
     private Charset charset(String name){try{return Charset.forName(name.replace("-sig",""));}catch(Exception e){return StandardCharsets.UTF_8;}}
