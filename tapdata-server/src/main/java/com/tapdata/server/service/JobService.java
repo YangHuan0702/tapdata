@@ -63,8 +63,8 @@ public class JobService {
                 "image", image,
                 "flinkVersion", "v1_20",
                 "serviceAccount", "flink",
-                "jobManager", Map.of("resource", Map.of("memory", "1024m", "cpu", 1)),
-                "taskManager", Map.of("resource", Map.of("memory", "2048m", "cpu", 1), "replicas", 1),
+                "jobManager", Map.of("resource", Map.of("memory", "64m", "cpu", 1)),
+                "taskManager", Map.of("resource", Map.of("memory", "128m", "cpu", 1), "replicas", 1),
                 "job", job
         );
         GenericKubernetesResource deployment = new GenericKubernetesResource();
