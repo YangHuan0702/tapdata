@@ -19,13 +19,6 @@ mybatis-plus:
 
 spring.web.error.include-message: always
 
-tap:
-  endpoints: ${TAP_ENDPOINTS:}
-  buckets: ${TAP_BUCKETS:}
-  file-roots: ${TAP_FILE_ROOTS:}
-  credentials: ${TAP_CREDENTIALS:}
-  security:
-    enforce-allowlist: ${TAP_ENFORCE_ALLOWLIST:false}
 kubernetes:
   master-url: https://43.136.81.102:6443
   kubeconfig: /data/config/kubeconfig

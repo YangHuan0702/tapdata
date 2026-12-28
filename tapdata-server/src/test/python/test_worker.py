@@ -14,9 +14,6 @@ class BatchTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        env = patch.dict(os.environ, TAP_FILE_ROOTS=str(self.root))
-        env.start()
-        self.addCleanup(env.stop)
         self.connection = dict(id="local", kind="local", rootDirectory=str(self.root))
         self.root.joinpath("source.csv").write_text("id,price\n1,2\n2,12\n2,12\n")
         self.source = dict(category="数据源", label="来源", connectionId="local", kind="local",

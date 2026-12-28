@@ -29,7 +29,6 @@ import org.apache.parquet.hadoop.ParquetReader;
 import org.apache.parquet.hadoop.ParquetWriter;
 import com.tapdata.server.api.ConnectionController.Connection;
 import org.springframework.stereotype.Service;
-import org.springframework.beans.factory.annotation.Value;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -44,27 +43,10 @@ public class Worker {
     private static final Set<String> FILES = Set.of("local", "s3");
     private static final Pattern IDENTIFIER = Pattern.compile("[\\w$ -]+");
     private final ObjectMapper mapper;
-    private final String endpointAllowlist;
-    private final String bucketAllowlist;
-    private final String fileRootAllowlist;
-    private final String credentialAllowlist;
-    private final boolean enforceAllowlist;
     private final Map<String, Thread> running = new ConcurrentHashMap<>();
     private final Semaphore slots = new Semaphore(6);
 
-    public Worker(ObjectMapper mapper,
-                  @Value("${tap.endpoints:}") String endpointAllowlist,
-                  @Value("${tap.buckets:}") String bucketAllowlist,
-                  @Value("${tap.file-roots:}") String fileRootAllowlist,
-                  @Value("${tap.credentials:}") String credentialAllowlist,
-                  @Value("${tap.security.enforce-allowlist:false}") boolean enforceAllowlist) {
-        this.mapper = mapper;
-        this.endpointAllowlist = endpointAllowlist;
-        this.bucketAllowlist = bucketAllowlist;
-        this.fileRootAllowlist = fileRootAllowlist;
-        this.credentialAllowlist = credentialAllowlist;
-        this.enforceAllowlist = enforceAllowlist;
-    }
+    public Worker(ObjectMapper mapper) { this.mapper = mapper; }
 
     public JsonNode cursors(String json) { return mapper.readTree(json); }
 
@@ -195,7 +177,7 @@ public class Worker {
             Path path=localPath(c,node.path("filePath").asText()); require(Files.isRegularFile(path),"文件不存在");
             require(Files.size(path)<=MAX_BYTES,"文件不存在或超过 64 MiB"); raw=Files.readAllBytes(path);
         } else {
-            checkBucket(c); try(S3Client s3=S3Client.builder().region(Region.of(c.region())).build()) {
+            try(S3Client s3=S3Client.builder().region(Region.of(c.region())).build()) {
                 ResponseBytes<GetObjectResponse> object=s3.getObjectAsBytes(GetObjectRequest.builder().bucket(c.bucket()).key(node.path("filePath").asText()).build());
                 require(object.asByteArray().length<=MAX_BYTES,"文件超过 64 MiB"); raw=object.asByteArray();
             }
@@ -215,7 +197,7 @@ public class Worker {
     }
 
     private List<Map<String,Object>> readKafka(Connection c,JsonNode node,int limit)throws Exception {
-        checkEndpoint(c); Properties p=kafkaProperties(c,false); p.put(ConsumerConfig.GROUP_ID_CONFIG,"tapdata-"+UUID.randomUUID());
+        Properties p=kafkaProperties(c,false); p.put(ConsumerConfig.GROUP_ID_CONFIG,"tapdata-"+UUID.randomUUID());
         try(KafkaConsumer<byte[],byte[]> consumer=new KafkaConsumer<>(p)){String topic=node.path("table").asText(); require(consumer.listTopics(Duration.ofSeconds(6)).containsKey(topic),"Topic 不存在"); consumer.subscribe(List.of(topic)); List<Map<String,Object>> out=new ArrayList<>(); long end=System.nanoTime()+3_000_000_000L; while(out.size()<limit&&System.nanoTime()<end){for(ConsumerRecord<byte[],byte[]> msg:consumer.poll(Duration.ofMillis(250))){JsonNode value=mapper.readTree(msg.value());require(value.isObject(),"Kafka 消息必须是 JSON 对象");out.add(mapper.convertValue(value,Map.class));if(out.size()>=limit)break;}}return out;}
     }
 
@@ -249,40 +231,30 @@ public class Worker {
     private void write(Connection c,JsonNode node,List<Map<String,Object>> rows) throws Exception {
         if(rows.isEmpty()){if(FILES.contains(c.kind()))throw new IllegalArgumentException("无输出记录，已保留原文件");return;}
         if("local".equals(c.kind())){writeFile(localPath(c,node.path("filePath").asText()),node,rows);return;}
-        if("s3".equals(c.kind())){checkBucket(c);byte[] raw=encodeFile(node,rows);try(S3Client s3=S3Client.builder().region(Region.of(c.region())).build()){s3.putObject(PutObjectRequest.builder().bucket(c.bucket()).key(node.path("filePath").asText()).build(),RequestBody.fromBytes(raw));}return;}
+        if("s3".equals(c.kind())){byte[] raw=encodeFile(node,rows);try(S3Client s3=S3Client.builder().region(Region.of(c.region())).build()){s3.putObject(PutObjectRequest.builder().bucket(c.bucket()).key(node.path("filePath").asText()).build(),RequestBody.fromBytes(raw));}return;}
         if("kafka".equals(c.kind())){writeKafka(c,node,rows);return;}
         require(DATABASES.contains(c.kind()),"不支持的目标类型"); String table=identifier(node.path("table").asText(),c.kind());List<String> fields=new ArrayList<>(rows.get(0).keySet());String sql="INSERT INTO "+table+" ("+fields.stream().map(f->identifier(f,c.kind())).collect(Collectors.joining(","))+") VALUES ("+String.join(",",Collections.nCopies(fields.size(),"?"))+")";try(java.sql.Connection db=open(c,30,false);PreparedStatement ps=db.prepareStatement(sql)){for(Map<String,Object> row:rows){for(int i=0;i<fields.size();i++)ps.setObject(i+1,row.get(fields.get(i)));ps.addBatch();}ps.executeBatch();db.commit();}
     }
 
-    private void writeKafka(Connection c,JsonNode node,List<Map<String,Object>> rows)throws Exception {checkEndpoint(c);Properties p=kafkaProperties(c,true);try(KafkaProducer<byte[],byte[]> producer=new KafkaProducer<>(p)){for(Map<String,Object> row:rows)producer.send(new ProducerRecord<>(node.path("table").asText(),mapper.writeValueAsBytes(row))).get(15,TimeUnit.SECONDS);}}
+    private void writeKafka(Connection c,JsonNode node,List<Map<String,Object>> rows)throws Exception {Properties p=kafkaProperties(c,true);try(KafkaProducer<byte[],byte[]> producer=new KafkaProducer<>(p)){for(Map<String,Object> row:rows)producer.send(new ProducerRecord<>(node.path("table").asText(),mapper.writeValueAsBytes(row))).get(15,TimeUnit.SECONDS);}}
     private void writeFile(Path path,JsonNode node,List<Map<String,Object>> rows)throws Exception {Files.createDirectories(path.getParent());Files.write(path,encodeFile(node,rows));}
     private byte[] encodeFile(JsonNode node,List<Map<String,Object>> rows)throws Exception {String format=node.path("fileFormat").asText("CSV");if("Parquet".equalsIgnoreCase(format))return writeParquet(rows);StringBuilder b=new StringBuilder();List<String> fields=new ArrayList<>(rows.get(0).keySet());if("JSONL".equalsIgnoreCase(format)){for(Map<String,Object>r:rows)b.append(mapper.writeValueAsString(r)).append('\n');}else{if(node.path("header").asBoolean(true))b.append(fields.stream().map(this::csv).collect(Collectors.joining(","))).append('\n');for(Map<String,Object>r:rows)b.append(fields.stream().map(f->csv(String.valueOf(r.getOrDefault(f,"")))).collect(Collectors.joining(","))).append('\n');}return b.toString().getBytes(charset(node.path("encoding").asText("UTF-8")));}
     private byte[] writeParquet(List<Map<String,Object>> rows)throws Exception {List<String> fields=new ArrayList<>(rows.get(0).keySet());StringBuilder schemaText=new StringBuilder("{\"type\":\"record\",\"name\":\"tapdata_row\",\"fields\":[");for(int i=0;i<fields.size();i++){if(i>0)schemaText.append(',');schemaText.append("{\"name\":\"").append(fields.get(i).replace("\"","\\\"")).append("\",\"type\":[\"null\",\"string\"],\"default\":null}");}Schema schema=new Schema.Parser().parse(schemaText.append("]}").toString());Path temp=Files.createTempFile("tapdata-write-",".parquet");try(ParquetWriter<GenericRecord> writer=AvroParquetWriter.<GenericRecord>builder(new org.apache.hadoop.fs.Path(temp.toUri())).withSchema(schema).withConf(new Configuration()).build()){for(Map<String,Object>row:rows){GenericRecord r=new GenericData.Record(schema);for(String f:fields){Object v=row.get(f);r.put(f,v==null?null:String.valueOf(v));}writer.write(r);}}byte[] result=Files.readAllBytes(temp);Files.deleteIfExists(temp);return result;}
 
-    private Map<String,List<Map<String,Object>>> metadata(Connection c)throws Exception{if("local".equals(c.kind())){Path root=localPath(c, "metadata-marker").getParent();Map<String,List<Map<String,Object>>> out=new LinkedHashMap<>();try(var stream=Files.walk(root)){stream.filter(Files::isRegularFile).limit(1000).forEach(p->out.put(root.relativize(p).toString(),List.of()));}return out;} if("s3".equals(c.kind())){checkBucket(c);try(S3Client s3=S3Client.builder().region(Region.of(c.region())).build()){Map<String,List<Map<String,Object>>> out=new LinkedHashMap<>();s3.listObjectsV2Paginator(ListObjectsV2Request.builder().bucket(c.bucket()).build()).contents().stream().limit(1000).forEach(x->out.put(x.key(),List.of()));return out;}} if("kafka".equals(c.kind())){checkEndpoint(c);try(KafkaConsumer<byte[],byte[]> consumer=new KafkaConsumer<>(kafkaProperties(c,false))){Map<String,List<Map<String,Object>>> out=new LinkedHashMap<>();consumer.listTopics(Duration.ofSeconds(6)).keySet().stream().sorted().forEach(x->out.put(x,List.of()));return out;}} require(DATABASES.contains(c.kind()),"不支持的连接类型");String sql="warehouse".equals(c.kind())?"SELECT database AS ns, table AS tbl, name AS field, type AS dtype, is_in_primary_key AS pk FROM system.columns ORDER BY table, position":"SELECT c.table_schema AS ns,c.table_name AS tbl,c.column_name AS field,c.data_type AS dtype,false AS pk FROM information_schema.columns c WHERE c.table_schema NOT IN ('information_schema','pg_catalog') ORDER BY c.table_schema,c.table_name,c.ordinal_position";Map<String,List<Map<String,Object>>> out=new LinkedHashMap<>();for(Map<String,Object>r:query(c,sql,20000,30))out.computeIfAbsent(r.get("ns")+"."+r.get("tbl"),k->new ArrayList<>()).add(r);return out;}
+    private Map<String,List<Map<String,Object>>> metadata(Connection c)throws Exception{if("local".equals(c.kind())){Path root=localPath(c, "metadata-marker").getParent();Map<String,List<Map<String,Object>>> out=new LinkedHashMap<>();try(var stream=Files.walk(root)){stream.filter(Files::isRegularFile).limit(1000).forEach(p->out.put(root.relativize(p).toString(),List.of()));}return out;} if("s3".equals(c.kind())){try(S3Client s3=S3Client.builder().region(Region.of(c.region())).build()){Map<String,List<Map<String,Object>>> out=new LinkedHashMap<>();s3.listObjectsV2Paginator(ListObjectsV2Request.builder().bucket(c.bucket()).build()).contents().stream().limit(1000).forEach(x->out.put(x.key(),List.of()));return out;}} if("kafka".equals(c.kind())){try(KafkaConsumer<byte[],byte[]> consumer=new KafkaConsumer<>(kafkaProperties(c,false))){Map<String,List<Map<String,Object>>> out=new LinkedHashMap<>();consumer.listTopics(Duration.ofSeconds(6)).keySet().stream().sorted().forEach(x->out.put(x,List.of()));return out;}} require(DATABASES.contains(c.kind()),"不支持的连接类型");String sql="warehouse".equals(c.kind())?"SELECT database AS ns, table AS tbl, name AS field, type AS dtype, is_in_primary_key AS pk FROM system.columns ORDER BY table, position":"SELECT c.table_schema AS ns,c.table_name AS tbl,c.column_name AS field,c.data_type AS dtype,false AS pk FROM information_schema.columns c WHERE c.table_schema NOT IN ('information_schema','pg_catalog') ORDER BY c.table_schema,c.table_name,c.ordinal_position";Map<String,List<Map<String,Object>>> out=new LinkedHashMap<>();for(Map<String,Object>r:query(c,sql,20000,30))out.computeIfAbsent(r.get("ns")+"."+r.get("tbl"),k->new ArrayList<>()).add(r);return out;}
 
     private List<Map<String,Object>> query(Connection c,String sql,int limit,int timeout)throws SQLException{try(java.sql.Connection db=open(c,timeout,true);PreparedStatement ps=db.prepareStatement(sql)){ps.setMaxRows(limit);try(ResultSet rs=ps.executeQuery()){List<Map<String,Object>>out=new ArrayList<>();ResultSetMetaData md=rs.getMetaData();while(rs.next()){Map<String,Object>r=new LinkedHashMap<>();for(int i=1;i<=md.getColumnCount();i++)r.put(md.getColumnLabel(i),rs.getObject(i));out.add(r);}return out;}}}
-    private java.sql.Connection open(Connection c,int timeout,boolean readOnly)throws SQLException{checkEndpoint(c);String url; if ("postgres".equals(c.kind())) url="jdbc:postgresql://"+c.host()+":"+c.port()+"/"+c.database()+"?options=-c%20statement_timeout%3D"+(timeout*1000); else if ("mysql".equals(c.kind())) url="jdbc:mysql://"+c.host()+":"+c.port()+"/"+c.database()+"?connectTimeout="+(timeout*1000); else if ("warehouse".equals(c.kind())) url="jdbc:clickhouse://"+c.host()+":"+c.port()+"/"+c.database(); else throw new SQLException("不支持的连接类型");String password=connectionPassword(c);java.sql.Connection db=DriverManager.getConnection(url,c.username(),password);db.setReadOnly(readOnly);return db;}
+    private java.sql.Connection open(Connection c,int timeout,boolean readOnly)throws SQLException{String url; if ("postgres".equals(c.kind())) url="jdbc:postgresql://"+c.host()+":"+c.port()+"/"+c.database()+"?options=-c%20statement_timeout%3D"+(timeout*1000); else if ("mysql".equals(c.kind())) url="jdbc:mysql://"+c.host()+":"+c.port()+"/"+c.database()+"?connectTimeout="+(timeout*1000); else if ("warehouse".equals(c.kind())) url="jdbc:clickhouse://"+c.host()+":"+c.port()+"/"+c.database(); else throw new SQLException("不支持的连接类型");String password=connectionPassword(c);java.sql.Connection db=DriverManager.getConnection(url,c.username(),password);db.setReadOnly(readOnly);return db;}
     private Properties kafkaProperties(Connection c,boolean producer){Properties p=new Properties();p.put(producer?ProducerConfig.BOOTSTRAP_SERVERS_CONFIG:ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG,c.host()+":"+c.port());if (producer) { p.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName()); p.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName()); }if(!producer){p.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG,ByteArrayDeserializer.class.getName());p.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG,ByteArrayDeserializer.class.getName());p.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG,"earliest");p.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG,"false");}if(c.username()!=null&&!c.username().isBlank()){p.put("security.protocol","SASL_SSL");p.put("sasl.mechanism","PLAIN");p.put("sasl.jaas.config","org.apache.kafka.common.security.plain.PlainLoginModule required username=\""+c.username()+"\" password=\""+connectionPassword(c)+"\";");}return p;}
-    private void checkEndpoint(Connection c){
-        String address=c.host()+":"+c.port();
-        require(!enforceAllowlist || allowed(endpointAllowlist).contains(address),"地址未授权，请检查 TAP_ENDPOINTS（当前地址："+address+"）");
-    }
-    private void checkBucket(Connection c){require(!enforceAllowlist || allowed(bucketAllowlist).contains(c.bucket()),"Bucket 未授权，请检查 TAP_BUCKETS");}
-    private Set<String> allowed(String value){return value==null?Set.of():Arrays.stream(value.split(",")).map(String::trim).filter(x->!x.isBlank()).collect(Collectors.toSet());}
     private Path localPath(Connection c,String key){
         Path root=Path.of(c.rootDirectory()).toAbsolutePath().normalize(), path=root.resolve(key).normalize();
-        require(!enforceAllowlist || allowed(fileRootAllowlist).stream().map(x->Path.of(x).toAbsolutePath().normalize()).anyMatch(pathRoot->root.startsWith(pathRoot)),
-                "目录未授权，请检查 TAP_FILE_ROOTS");
         require(!Path.of(key).isAbsolute()&&!path.equals(root)&&path.startsWith(root),"文件路径越界");
         return path;
     }
     private String connectionPassword(Connection c){
         if(c.password()!=null&&!c.password().isBlank()) return c.password();
         String ref=c.credentialRef();
-        if(ref==null||ref.isBlank()) return "";
-        require(!enforceAllowlist || allowed(credentialAllowlist).contains(ref),"凭据引用未授权，请检查 TAP_CREDENTIALS");
-        return Optional.ofNullable(System.getenv(ref)).orElse("");
+        return ref==null||ref.isBlank()?"":Optional.ofNullable(System.getenv(ref)).orElse("");
     }
     private Charset charset(String name){try{return Charset.forName(name.replace("-sig",""));}catch(Exception e){return StandardCharsets.UTF_8;}}
     private List<String> parseCsv(String line,char delimiter){List<String>r=new ArrayList<>();StringBuilder b=new StringBuilder();boolean q=false;for(int i=0;i<line.length();i++){char c=line.charAt(i);if(c=='"'&&(i+1==line.length()||line.charAt(i+1)!='"'))q=!q;else if(c=='"'&&i+1<line.length()&&line.charAt(i+1)=='"'){b.append('"');i++;}else if(c==delimiter&&!q){r.add(b.toString());b.setLength(0);}else b.append(c);}r.add(b.toString());return r;}
