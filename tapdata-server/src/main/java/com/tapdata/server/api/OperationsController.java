@@ -32,7 +32,7 @@ public class OperationsController {
     @PostMapping("/inspect/{action:preview|validate|format}")
     JsonNode inspect(@PathVariable String action, @RequestBody JsonNode graph,
                      @RequestParam(defaultValue="") String focus) {
-        return worker.call(UUID.randomUUID().toString(),Map.of("graph",graph,"connections",connections.list(),
+        return worker.call(UUID.randomUUID().toString(),Map.of("graph",graph,"connections",connections.configs(),
                 "action",action,"focus",action.equals("preview") ? focus : ""));
     }
 
@@ -155,7 +155,7 @@ public class OperationsController {
                 """).param(job.versionId()).query(String.class).optional().orElse("{}");
             if (db.sql("SELECT state FROM execution WHERE id=?").param(job.id()).query(String.class)
                     .optional().filter("RUNNING"::equals).isEmpty()) return;
-            var result = worker.call(job.id(),Map.of("graph",graph,"connections",connections.list(),
+            var result = worker.call(job.id(),Map.of("graph",graph,"connections",connections.configs(),
                     "action","run","cursors",worker.cursors(previous)));
             if (!result.has("error")) state = "SUCCESS";
             detail = result.toString();

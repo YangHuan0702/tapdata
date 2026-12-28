@@ -41,7 +41,7 @@ TAP_FILE_ROOTS=/tmp/tapflow-data SERVER_PORT=18080 gradle bootRun
 
 版本创建可选请求体 `{"createdBy":"operator"}`。返回的 `specHash` 是该版本流程图 JSON 的 SHA-256。
 
-数据连接通过 `GET /api/v1/connections` 查询，通过 `POST /api/v1/connections` 独立创建。配置字段包括 name、kind、host、port、database、username 和 credentialRef。kind 支持 mysql、postgres、warehouse（ClickHouse）和 kafka。credentialRef 是密码的环境变量名，可为空。流程节点在 graphDefinition 中通过 data.connectionId 引用连接。
+数据连接通过 `GET /api/v1/connections` 查询，通过 `POST /api/v1/connections` 独立创建。配置字段包括 name、kind、host、port、database、username 和 password。测试阶段可以直接填写密码，接口查询连接列表时不会返回密码。旧的 credentialRef 字段仍可作为环境变量回退。kind 支持 mysql、postgres、warehouse（ClickHouse）和 kafka。流程节点在 graphDefinition 中通过 data.connectionId 引用连接。
 
 文件连接也使用 connections 接口。kind 为 s3 时提交 bucket 和 region，为 local 时提交 rootDirectory（服务端绝对路径）。文件节点用 data.filePath 指定对象键或根目录内的相对路径，data.fileFormat 支持 CSV、JSONL、Parquet。
 

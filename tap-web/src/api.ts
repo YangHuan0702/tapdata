@@ -79,7 +79,8 @@ export type DataConnection = {
   rootDirectory?: string;
   database: string;
   username: string;
-  credentialRef: string;
+  password?: string;
+  credentialRef?: string;
 };
 export const listConnections = () => request<DataConnection[]>('/connections');
 export const createConnection = (config: Omit<DataConnection, 'id'>, id?: string) =>

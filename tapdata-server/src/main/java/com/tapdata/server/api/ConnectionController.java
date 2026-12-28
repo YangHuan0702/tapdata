@@ -22,10 +22,13 @@ public class ConnectionController {
                          @Min(1) @Max(65535) Integer port,
                          @Size(max=128) String database,
                          @Size(max=128) String username,
+                         @Size(max=512) String password,
                          @Pattern(regexp="([A-Za-z_][A-Za-z0-9_]{0,127})?") String credentialRef, @Size(max=63) String bucket,
                          @Size(max=64) String region, @Size(max=1024) String rootDirectory) {}
     public record Connection(String id, String name, String kind, String host, Integer port,
-                             String database, String username, String credentialRef, String bucket, String region, String rootDirectory) {}
+                             String database, String username, String password, String credentialRef, String bucket, String region, String rootDirectory) {}
+    public record ConnectionView(String id, String name, String kind, String host, Integer port,
+                             String database, String username, String bucket, String region, String rootDirectory) {}
 
     private final JdbcClient jdbc;
     private final Worker worker;
@@ -46,7 +49,7 @@ public class ConnectionController {
 
     @PostMapping("/{id}/{action:test|metadata}")
     public JsonNode inspect(@PathVariable String id, @PathVariable String action) {
-        var connection = list().stream().filter(c -> c.id().equals(id)).findFirst()
+        var connection = configs().stream().filter(c -> c.id().equals(id)).findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         var result = worker.call(UUID.randomUUID().toString(), Map.of("action",action,"connection",connection));
         if (action.equals("test")) {
@@ -57,15 +60,15 @@ public class ConnectionController {
     }
 
     @PutMapping("/{id}")
-    public Connection edit(@PathVariable String id, @Valid @RequestBody Config config) {
+    public ConnectionView edit(@PathVariable String id, @Valid @RequestBody Config config) {
         var c = normalize(config,id);
         var count = jdbc.sql("""
-            UPDATE data_connection SET name=?, host=?, port=?, database_name=?, username=?, credential_ref=?,
+            UPDATE data_connection SET name=?, host=?, port=?, database_name=?, username=?, password=COALESCE(NULLIF(?,''), password), credential_ref=?,
                 bucket=?, region=?, root_directory=?, tested_at=null, test_result=null WHERE id=? AND kind=?
-            """).params(c.name(),c.host(),c.port(),c.database(),c.username(),c.credentialRef(),c.bucket(),
+            """).params(c.name(),c.host(),c.port(),c.database(),c.username(),c.password(),c.credentialRef(),c.bucket(),
                          c.region(),c.rootDirectory(),id,c.kind()).update();
         if (count == 0) throw new ResponseStatusException(HttpStatus.CONFLICT,"连接已不存在或类型已改变");
-        return c;
+        return view(c);
     }
 
     @DeleteMapping("/{id}")
@@ -82,19 +85,23 @@ public class ConnectionController {
     }
 
     @GetMapping
-    public List<Connection> list() {
+    public List<ConnectionView> list() {
+        return configs().stream().map(ConnectionController::view).toList();
+    }
+
+    public List<Connection> configs() {
         return jdbc.sql("""
-                SELECT id, name, kind, host, port, database_name AS database, username, credential_ref, bucket, region, root_directory
+                SELECT id, name, kind, host, port, database_name AS database, username, password, credential_ref, bucket, region, root_directory
                 FROM data_connection ORDER BY name, id
                 """).query(Connection.class).list();
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public Connection create(@Valid @RequestBody Config config) {
+    public ConnectionView create(@Valid @RequestBody Config config) {
         var connection = normalize(config, "conn_" + UUID.randomUUID());
         insert(connection);
-        return connection;
+        return view(connection);
     }
 
     static Connection normalize(Config config, String id) {
@@ -115,17 +122,22 @@ public class ConnectionController {
         }
         return new Connection(id, config.name().trim(), config.kind(),
                 network ? config.host() : null, network ? config.port() : null, network ? database : "",
-                network ? text(config.username()) : "", network ? text(config.credentialRef()) : "",
+                network ? text(config.username()) : "", network ? text(config.password()) : "", network ? text(config.credentialRef()) : "",
                 s3 ? text(config.bucket()) : null, s3 ? text(config.region()) : null, local ? text(config.rootDirectory()) : null);
     }
 
     private void insert(Connection connection) {
         jdbc.sql("""
-                INSERT INTO data_connection (id, name, kind, host, port, database_name, username, credential_ref, bucket, region, root_directory)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO data_connection (id, name, kind, host, port, database_name, username, password, credential_ref, bucket, region, root_directory)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """).params(connection.id(), connection.name(), connection.kind(), connection.host(), connection.port(),
-                        connection.database(), connection.username(), connection.credentialRef(), connection.bucket(),
+                        connection.database(), connection.username(), connection.password(), connection.credentialRef(), connection.bucket(),
                         connection.region(), connection.rootDirectory()).update();
+    }
+
+    private static ConnectionView view(Connection c) {
+        return new ConnectionView(c.id(), c.name(), c.kind(), c.host(), c.port(), c.database(), c.username(),
+                c.bucket(), c.region(), c.rootDirectory());
     }
 
     private static String text(String value) {

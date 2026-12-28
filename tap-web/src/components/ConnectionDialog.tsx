@@ -70,7 +70,7 @@ export default function ConnectionDialog({
                 rootDirectory: field('rootDirectory') || undefined,
                 database: field('database'),
                 username: field('username'),
-                credentialRef: field('credentialRef'),
+                password: field('password'),
               };
               if ((event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'test') {
                 const result = await send<{ error?: string }>('/connections/test', config);
@@ -184,13 +184,14 @@ export default function ConnectionDialog({
                 <input name="username" defaultValue={initial?.username} maxLength={128} />
               </label>
               <label className="form-label">
-                密码凭据引用（可选）
+                密码（可选）
                 <input
-                  name="credentialRef"
-                  defaultValue={initial?.credentialRef}
-                  pattern="[A-Za-z_][A-Za-z0-9_]*"
-                  maxLength={128}
-                  placeholder="保存密码的环境变量名"
+                  type="password"
+                  name="password"
+                  defaultValue=""
+                  maxLength={512}
+                  placeholder={initial?.id ? '留空则保留原密码' : '输入连接密码'}
+                  autoComplete="new-password"
                 />
               </label>
             </>
