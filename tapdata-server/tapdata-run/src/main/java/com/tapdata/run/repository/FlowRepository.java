@@ -1,36 +1,93 @@
 package com.tapdata.run.repository;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tapdata.engine.Connection;
+import com.tapdata.run.config.RunOptions;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.sql.Connection;
 import java.sql.DriverManager;
-import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.util.Map;
+import java.util.Objects;
 
 public final class FlowRepository {
-    private final ObjectMapper objectMapper;
-    private final String url;
-    private final String username;
-    private final String password;
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private final RunOptions options;
 
-    public FlowRepository(ObjectMapper objectMapper, String url, String username, String password) {
-        this.objectMapper = objectMapper;
-        this.url = url;
-        this.username = username;
-        this.password = password;
+    public FlowRepository(RunOptions options) {
+        this.options = options;
     }
 
-    public JsonNode loadGraph(String flowId) throws Exception {
-        try (Connection connection = DriverManager.getConnection(url, username, password);
-             PreparedStatement statement = connection.prepareStatement(
-                     "SELECT graph_definition::text FROM flow WHERE id=? AND NOT archived")) {
-            statement.setString(1, flowId);
-            try (var result = statement.executeQuery()) {
-                if (!result.next()) {
-                    throw new IllegalArgumentException("流程不存在或已归档: " + flowId);
-                }
-                return objectMapper.readTree(result.getString(1));
+    private java.sql.Connection open() throws SQLException {
+        return DriverManager.getConnection(required("DB_URL"), required("DB_USERNAME"), required("DB_PASSWORD"));
+    }
+
+    private String required(String key) {
+        return Objects.requireNonNull(System.getenv(key), "缺少数据库配置 " + key);
+    }
+
+    public JsonNode loadGraph() throws SQLException {
+        return query("""
+                SELECT v.graph_definition FROM flow_version v JOIN execution e
+                  ON v.id=e.version_id AND v.flow_id=e.flow_id
+                WHERE v.flow_id=? AND v.id=? AND e.id=? AND e.state='RUNNING'
+                """, options.flowId(), options.versionId(), options.executionId());
+    }
+
+    public Connection connection(String id) throws SQLException {
+        var config = query("""
+                SELECT row_to_json(c) FROM (SELECT id,name,kind,host,port,database_name AS database,
+                username,password,credential_ref AS "credentialRef",bucket,region,root_directory AS "rootDirectory"
+                FROM data_connection WHERE id=?) c
+                """, id);
+        return JSON.treeToValue(config, Connection.class);
+    }
+
+    public Object cursor(String node) throws SQLException {
+        var cursor = query("""
+                SELECT coalesce((SELECT detail->'cursors' FROM execution WHERE version_id=?
+                  AND state='SUCCESS' AND detail->'cursors' IS NOT NULL ORDER BY finished_at DESC LIMIT 1),'{}')
+                """, options.versionId()).get(node);
+        return cursor == null ? null : cursor.asLong();
+    }
+
+    private JsonNode query(String sql, String... args) throws SQLException {
+        try (var db = open(); var ps = db.prepareStatement(sql)) {
+            for (int i = 0; i < args.length; i++) ps.setString(i + 1, args[i]);
+            try (var rs = ps.executeQuery()) {
+                if (!rs.next()) throw new SQLException("执行版本或数据连接不存在，或任务已停止");
+                return JSON.readTree(rs.getString(1));
             }
+        }
+    }
+
+    public void recordFailure(String node, Exception error) {
+        var trace = new java.io.StringWriter();
+        error.printStackTrace(new java.io.PrintWriter(trace));
+        try (var db = open(); var ps = db.prepareStatement("""
+                UPDATE execution SET detail=coalesce(detail,'{}') || ?::jsonb
+                WHERE id=? AND state='RUNNING'
+                """)) {
+            ps.setString(1, JSON.writeValueAsString(Map.of("error", node + " " + error,
+                    "trace", trace.toString().substring(0, Math.min(20000, trace.getBuffer().length())))));
+            ps.setString(2, options.executionId());
+            ps.executeUpdate();
+        } catch (Exception reporting) {
+            error.addSuppressed(reporting);
+        }
+    }
+
+    public void record(String node, Map<String, Object> metrics, Object cursor) throws SQLException {
+        try (var db = open(); var ps = db.prepareStatement("""
+                UPDATE execution SET detail=coalesce(detail,'{}') || jsonb_build_object(
+                  'metrics',coalesce(detail->'metrics','{}') || ?::jsonb,
+                  'cursors',coalesce(detail->'cursors','{}') || ?::jsonb)
+                WHERE id=? AND state='RUNNING'
+                """)) {
+            ps.setString(1, JSON.writeValueAsString(Map.of(node, metrics)));
+            ps.setString(2, cursor == null ? "{}" : JSON.writeValueAsString(Map.of(node, cursor)));
+            ps.setString(3, options.executionId());
+            if (ps.executeUpdate() != 1) throw new SQLException("任务已停止");
         }
     }
 }

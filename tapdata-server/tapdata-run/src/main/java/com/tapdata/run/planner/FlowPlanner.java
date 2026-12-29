@@ -1,6 +1,6 @@
 package com.tapdata.run.planner;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 import com.tapdata.run.model.FlowNode;
 import com.tapdata.run.model.FlowPlan;
 
@@ -18,7 +18,11 @@ public final class FlowPlanner {
 
     public static FlowPlan plan(String flowId, JsonNode graph) {
         Map<String, JsonNode> nodes = new HashMap<>();
-        graph.path("nodes").forEach(node -> nodes.put(node.path("id").asText(), node.path("data")));
+        graph.path("nodes").forEach(node -> {
+            if (node.path("data").path("enabled").asBoolean(true))
+                nodes.put(node.path("id").asText(), node.path("data"));
+        });
+        if (nodes.isEmpty()) throw new IllegalArgumentException("没有可执行节点");
         Map<String, Set<String>> parents = new HashMap<>();
         nodes.keySet().forEach(id -> parents.put(id, new HashSet<>()));
         graph.path("edges").forEach(edge -> {
@@ -40,7 +44,7 @@ public final class FlowPlanner {
             }
             for (String id : ready) {
                 JsonNode node = nodes.get(id);
-                ordered.add(new FlowNode(id, node.path("kind").asText(), node.path("category").asText(), order++));
+                ordered.add(new FlowNode(id, node.path("kind").asText(), node.path("category").asText(), order++, parents.get(id).stream().sorted().toList(), node.toString()));
                 remaining.remove(id);
             }
         }

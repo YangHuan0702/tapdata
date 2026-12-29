@@ -1,5 +1,7 @@
 package com.tapdata.server.api;
 
+import com.tapdata.engine.Connection;
+
 import java.util.List;
 import java.util.Map;
 import com.tapdata.server.service.Worker;
@@ -25,8 +27,6 @@ public class ConnectionController {
                          @Size(max=512) String password,
                          @Pattern(regexp="([A-Za-z_][A-Za-z0-9_]{0,127})?") String credentialRef, @Size(max=63) String bucket,
                          @Size(max=64) String region, @Size(max=1024) String rootDirectory) {}
-    public record Connection(String id, String name, String kind, String host, Integer port,
-                             String database, String username, String password, String credentialRef, String bucket, String region, String rootDirectory) {}
     public record ConnectionView(String id, String name, String kind, String host, Integer port,
                              String database, String username, String bucket, String region, String rootDirectory) {}
 

@@ -20,9 +20,11 @@ mybatis-plus:
 spring.web.error.include-message: always
 
 kubernetes:
-  master-url: https://43.136.81.102:6443
-  kubeconfig: /data/config/kubeconfig
+  master-url: ${KUBERNETES_MASTER_URL:https://43.136.81.102:6443}
+  kubeconfig: ${KUBERNETES_KUBECONFIG:/data/config/kubeconfig}
   namespace: ${KUBERNETES_NAMESPACE:halosky}
   image: ${KUBERNETES_IMAGE:tapdata-run:latest}
   jar-uri: ${KUBERNETES_JAR_URI:local:///opt/flink/usrlib/tapdata-run-0.1.0.jar}
-  entry-class: ${KUBERNETES_ENTRY_CLASS:com.tapdata.run.application.TapdataRunApplication}
+  entry-class: ${KUBERNETES_ENTRY_CLASS:com.tapdata.run.TapdataRunApplication}
+  database-secret: ${KUBERNETES_DATABASE_SECRET:tapdata-db}
+  service-account: ${KUBERNETES_SERVICE_ACCOUNT:flink}
