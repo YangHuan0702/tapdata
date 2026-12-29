@@ -1,3 +1,4 @@
+import ExecutionLog, { elapsed } from './ExecutionLog';
 import { useEffect, useState } from 'react';
 import { ReactFlow, Background, MarkerType } from '@xyflow/react';
 import { request, type VersionView, send, message, statusNames, type Run, type Report } from '../api';
@@ -275,6 +276,11 @@ export default function Operations({
             ),
           },
           { key: 'status', title: '执行状态', render: (r) => <Badge status={r.state} /> },
+          {
+            key: 'progress',
+            title: '最近进展',
+            render: (r) => <span className="run-progress" title={r.progress}>{r.progress || '—'}</span>,
+          },
           { key: 'time', title: '开始时间', render: (r) => formatDate(r.startedAt) },
           {
             key: 'duration',
@@ -282,7 +288,7 @@ export default function Operations({
             render: (r) =>
               r.finishedAt
                 ? Math.max(0, Date.parse(r.finishedAt) - Date.parse(r.startedAt)) + ' ms'
-                : '—',
+                : elapsed(r.startedAt),
           },
           {
             key: 'actions',
@@ -308,7 +314,8 @@ export default function Operations({
           <p className="modal-description">
             {formatDate(detail.startedAt)} — {formatDate(detail.finishedAt || '')}
           </p>
-          {detail.detail ? (
+          <ExecutionLog key={detail.id} run={detail} />
+          {detail.detail && (
             <>
               <ExecutionGraph run={detail} report={JSON.parse(detail.detail)} />
               <Results
@@ -323,8 +330,6 @@ export default function Operations({
                 }
               />
             </>
-          ) : (
-            <p>等待执行结果</p>
           )}
         </Dialog>
       )}

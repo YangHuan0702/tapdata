@@ -61,6 +61,20 @@ public final class FlowRepository {
         }
     }
 
+    public void progress(String message) {
+        System.out.printf("executionId=%s %s%n", options.executionId(), message);
+        try (var db = open(); var ps = db.prepareStatement("""
+                INSERT INTO execution_event(execution_id,message)
+                SELECT id,? FROM execution WHERE id=? AND state='RUNNING'
+                """)) {
+            ps.setString(1, message);
+            ps.setString(2, options.executionId());
+            ps.executeUpdate();
+        } catch (SQLException failure) {
+            System.err.printf("executionId=%s 无法写入进度 SQLState=%s%n", options.executionId(), failure.getSQLState());
+        }
+    }
+
     public void recordFailure(String node, Exception error) {
         var trace = new java.io.StringWriter();
         error.printStackTrace(new java.io.PrintWriter(trace));

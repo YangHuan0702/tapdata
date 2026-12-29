@@ -150,3 +150,14 @@ body { background: #f3f5f8; }
 .error-trace { margin-top: 10px; border: 1px solid #e4e7ec; border-radius: 5px; padding: 9px 11px; background: #f9fafb; }
 .error-trace summary { cursor: pointer; color: #475467; font-size: 11px; }
 .error-trace pre { max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 9px 0 0; padding: 10px; background: #101828; color: #e4e7ec; border-radius: 4px; font: 10px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+.run-progress { display:block; max-width:230px; white-space:normal; overflow-wrap:anywhere; line-height:1.55 }
+.execution-log { margin:12px 0 18px; padding:14px; background:#f6f8fc; border:1px solid #dfe5ee; border-radius:8px; font-size:12px; color:#37465d }
+.execution-log header { display:flex; justify-content:space-between; align-items:center; gap:12px }
+.execution-log header span,.execution-log small,.execution-log time { color:#526784; font-variant-numeric:tabular-nums }
+.execution-log small { display:block; margin:6px 0; overflow-wrap:anywhere }
+.execution-log ol { list-style:none; margin:0; padding:0; max-height:230px; overflow:auto }
+.execution-log li { display:flex; gap:12px; padding:7px 0; border-top:1px solid #e2e8f1; line-height:1.6; overflow-wrap:anywhere }
+.execution-log li:first-child { font-weight:600; color:#214f8b }
+.execution-log time { flex-shrink:0; font-weight:400 }
+.execution-log p[role=alert] { color:#a83d28 }

@@ -44,6 +44,8 @@ public final class NodeOperator implements MapFunction<List<Map<String,Object>>,
         if (input.size() > 100_000) throw new IllegalArgumentException("单批超过 10 万行");
         var json = new ObjectMapper();
         var data = json.readTree(node.configuration());
+        String label = node.category() + " · " + data.path("label").asText(node.id()).replaceAll("[\\r\\n]", " ");
+        repository.progress(label + " 开始，输入 " + input.size() + " 行");
         var engine = new NodeEngine(json);
         long start = System.nanoTime();
         String connectionId = data.path("connectionId").asText();
@@ -60,6 +62,7 @@ public final class NodeOperator implements MapFunction<List<Map<String,Object>>,
             case "数据目标" -> {
                 var target = repository.connection(connectionId);
                 engine.validateTarget(target, data, input);
+                repository.progress(label + " 校验通过，正在写入 " + input.size() + " 行");
                 engine.write(target, data, input);
                 rows = input;
             }
@@ -68,6 +71,7 @@ public final class NodeOperator implements MapFunction<List<Map<String,Object>>,
         repository.record(node.id(), Map.of("label", data.path("label").asText(), "role", node.category(),
                 "inputs", input.size(), "outputs", rows.size(), "retries", 0,
                 "ms", (System.nanoTime() - start) / 1_000_000.0), cursor);
+        System.out.printf("executionId=%s nodeId=%s 完成，输出 %d 行%n", options.executionId(), node.id(), rows.size());
         return rows;
     }
 }

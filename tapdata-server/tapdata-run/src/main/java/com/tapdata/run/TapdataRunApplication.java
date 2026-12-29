@@ -18,9 +18,13 @@ import java.util.Map;
 public final class TapdataRunApplication {
     public static void main(String[] args) throws Exception {
         var options = RunOptions.parse(args);
-        var plan = FlowPlanner.plan(options.flowId(), new FlowRepository(options).loadGraph());
+        var repository = new FlowRepository(options);
+        repository.progress("运行包已启动，正在读取发布版本 " + options.versionId());
+        var plan = FlowPlanner.plan(options.flowId(), repository.loadGraph());
+        repository.progress("已解析 " + plan.nodes().size() + " 个节点，正在构建 Flink 执行图");
         var environment = StreamExecutionEnvironment.getExecutionEnvironment();
         build(environment, options, plan);
+        repository.progress("执行图已生成，正在启动 Flink 作业");
         environment.execute("tapdata-" + options.executionId());
     }
 

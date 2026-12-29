@@ -21,6 +21,49 @@ public class OperatorDispatcher {
     private final JobService jobs;
     private final ObjectMapper mapper;
     private boolean offline;
+    private final Map<String, String> lastStatus = new java.util.HashMap<>();
+
+    private void progress(Job job, String message) {
+        if (message.equals(lastStatus.get(job.id()))) return;
+        log.info("executionId={} {}", job.id(), message);
+        try {
+            db.sql("""
+                    INSERT INTO execution_event(execution_id,message)
+                    SELECT id,? FROM execution WHERE id=? AND state IN ('RUNNING','STOPPING')
+                    """).params(message, job.id()).update();
+            lastStatus.put(job.id(), message);
+        } catch (RuntimeException failure) {
+            log.warn("进度记录失败 executionId={}", job.id(), failure);
+        }
+    }
+
+    static String describe(JsonNode status) {
+        String lifecycle = status.path("lifecycleState").asText("");
+        String manager = status.path("jobManagerDeploymentStatus").asText("");
+        String state = status.path("jobStatus").path("state").asText("");
+        var stages = new java.util.ArrayList<String>();
+        if (!lifecycle.isBlank()) stages.add("Operator " + lifecycle);
+        if (!manager.isBlank()) stages.add("JobManager " + manager);
+        if (!state.isBlank()) stages.add("Flink 作业 " + state);
+        if (!status.path("error").asText("").isBlank()) stages.add("Operator 已报告异常");
+        return stages.isEmpty() ? "已创建 FlinkDeployment，等待 Operator 回报状态" : String.join(" · ", stages);
+    }
+
+    static String reason(Throwable failure) {
+        Throwable cause = failure;
+        while (cause.getCause() != null && cause != cause.getCause()) cause = cause.getCause();
+        if (cause instanceof java.security.cert.CertificateException cert) {
+            String message = String.valueOf(cert.getMessage());
+            if (message.contains("No subject alternative names matching IP address"))
+                return "Kubernetes API 证书未包含当前访问的 IP 地址，请检查证书 SAN";
+            return "Kubernetes API 证书校验失败 · " + cert.getClass().getSimpleName();
+        }
+        if (cause instanceof java.net.SocketTimeoutException) return "Kubernetes API 请求超时";
+        if (cause instanceof java.net.ConnectException) return "无法连接 Kubernetes API";
+        if (cause instanceof java.net.UnknownHostException) return "无法解析 Kubernetes API 主机名";
+        return failure instanceof KubernetesClientException api && api.getCode() > 0
+                ? "HTTP " + api.getCode() : cause.getClass().getSimpleName();
+    }
 
     record Job(String id, String flowId, String versionId, String state, String operatorName) {}
 
@@ -47,10 +90,12 @@ public class OperatorDispatcher {
                 SELECT id,flow_id,version_id,state,operator_name FROM execution
                 WHERE operator_name IS NOT NULL ORDER BY started_at
                 """).query(Job.class).list();
+        lastStatus.keySet().removeIf(id -> running.stream().noneMatch(job -> job.id().equals(id)));
         for (Job job : running) {
             try {
                 reconcile(job);
             } catch (RuntimeException e) {
+                progress(job, "无法获取远端状态，将重试 · " + reason(e));
                 log.error("无法同步远端任务，将重试 executionId={}", job.id(), e);
             }
         }
@@ -64,11 +109,14 @@ public class OperatorDispatcher {
     }
 
     private void submit(Job job) {
+        log.info("提交 FlinkDeployment executionId={} flowId={} deployment={}", job.id(), job.flowId(), job.operatorName());
         try {
             jobs.submit(job.operatorName(), job.flowId(), job.versionId(), job.id());
+            progress(job, "已创建 FlinkDeployment，等待 Operator 回报状态");
         } catch (KubernetesClientException e) {
             // A timeout or conflict may mean the API already created this execution.
             if (e.getCode() <= 0 || e.getCode() == 409 || e.getCode() >= 500) {
+                progress(job, "Kubernetes 提交结果待确认 · " + reason(e));
                 log.warn("提交结果待确认 executionId={}", job.id(), e);
                 return;
             }
@@ -88,6 +136,7 @@ public class OperatorDispatcher {
     private void reconcile(Job job) {
         var resource = jobs.find(job.operatorName(), job.id());
         if (resource == null) {
+            if (job.state().equals("RUNNING")) progress(job, "未查到 FlinkDeployment，等待再次确认");
             db.sql("""
                     UPDATE execution SET operator_name=NULL,
                     state=CASE state WHEN 'STOPPING' THEN 'STOPPED' WHEN 'RUNNING' THEN 'FAILED' ELSE state END,
@@ -103,6 +152,7 @@ public class OperatorDispatcher {
             return;
         }
         JsonNode status = mapper.valueToTree(resource.getAdditionalProperties().get("status"));
+        progress(job, describe(status));
         String state = status.path("jobStatus").path("state").asText("");
         String error = status.path("error").asText("");
         if ("FINISHED".equals(state)) {
@@ -116,6 +166,7 @@ public class OperatorDispatcher {
     }
 
     private void finish(Job job, String state, Map<String, String> report) {
+        log.info("执行结束 executionId={} state={}", job.id(), state);
         db.sql("""
                 UPDATE execution SET state=?, finished_at=now(), detail=?::jsonb || coalesce(detail,'{}')
                 WHERE id=? AND state='RUNNING'

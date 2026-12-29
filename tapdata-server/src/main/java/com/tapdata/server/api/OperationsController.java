@@ -95,11 +95,20 @@ public class OperationsController {
                                   @RequestParam(defaultValue="false") boolean alerts) {
         return db.sql("""
             SELECT e.id, e.flow_id AS "flowId", e.version_id AS "versionId", v.revision, f.name,
-                e.state, e.started_at AS "startedAt", e.finished_at AS "finishedAt", e.detail::text AS detail, e.acknowledged
+                e.state, e.started_at AS "startedAt", e.finished_at AS "finishedAt", e.detail::text AS detail, e.acknowledged,
+                (SELECT message FROM execution_event WHERE execution_id=e.id ORDER BY id DESC LIMIT 1) AS progress
             FROM execution e JOIN flow f ON f.id=e.flow_id JOIN flow_version v ON v.id=e.version_id
             WHERE (?='' OR e.flow_id=?) AND (NOT ? OR (e.state='FAILED' AND NOT e.acknowledged))
             ORDER BY e.started_at DESC LIMIT CASE WHEN ? THEN NULL ELSE 250 END
             """).params(flow,flow,alerts,alerts).query().listOfRows();
+    }
+
+    @GetMapping("/runs/{id}/events")
+    List<Map<String, Object>> events(@PathVariable String id) {
+        return db.sql("""
+                SELECT id, logged_at AS "loggedAt", message FROM execution_event
+                WHERE execution_id=? ORDER BY id DESC LIMIT 200
+                """).param(id).query().listOfRows();
     }
 
     @PutMapping("/runs/{id}/ack")

@@ -127,6 +127,7 @@ export type Report = {
   after?: Record<string, unknown>[];
 };
 export type Run = {
+  progress?: string;
   id: string;
   flowId: string;
   versionId: string;
