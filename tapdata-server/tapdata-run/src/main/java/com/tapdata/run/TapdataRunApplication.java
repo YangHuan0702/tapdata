@@ -1,4 +1,4 @@
-package com.tapdata.run.application;
+package com.tapdata.run;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;

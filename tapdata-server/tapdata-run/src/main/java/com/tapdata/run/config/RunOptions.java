@@ -16,7 +16,7 @@ public record RunOptions(String flowId, String databaseUrl, String databaseUsern
             values.put(key, value);
         }
         String flowId = required(values, "flow-id", "TAPDATA_FLOW_ID");
-        String url = value(values, "db-url", "DB_URL", "jdbc:postgresql://localhost:5432/tapdata");
+        String url = value(values, "db-url", "DB_URL", "jdbc:postgresql://124.222.172.18:5432/tapdata");
         String username = value(values, "db-username", "DB_USERNAME", "tapdata");
         String password = value(values, "db-password", "DB_PASSWORD", "tapdata");
         int parallelism = Integer.parseInt(value(values, "parallelism", "TAPDATA_PARALLELISM", "1"));
