@@ -247,19 +247,37 @@ public class Worker {
         String sql="INSERT INTO "+table+" ("+fields.stream().map(f->identifier(f,c.kind())).collect(Collectors.joining(","))+") VALUES ("+String.join(",",Collections.nCopies(fields.size(),"?"))+")";
         try(java.sql.Connection db=open(c,30,false)) {
             Map<String,Integer> targetTypes=targetColumnTypes(db,table);
-            try(PreparedStatement ps=db.prepareStatement(sql)) {
-                for(Map<String,Object> row:rows) {
-                    for(int i=0;i<fields.size();i++) {
-                        String field=fields.get(i);
-                        Integer targetType=targetTypes.get(field.toLowerCase(Locale.ROOT));
-                        require(targetType!=null,"目标表缺少字段 "+field);
-                        bindTargetValue(ps,i+1,targetType,row.get(field),field);
+            writeBatch(db, sql, fields, targetTypes, rows, !"warehouse".equals(c.kind()));
+        }
+    }
+
+    static void writeBatch(java.sql.Connection db, String sql, List<String> fields,
+                           Map<String, Integer> targetTypes, List<Map<String, Object>> rows,
+                           boolean transactional) throws SQLException {
+        if (transactional) db.setAutoCommit(false);
+        try {
+            try (PreparedStatement ps = db.prepareStatement(sql)) {
+                for (Map<String, Object> row : rows) {
+                    for (int i = 0; i < fields.size(); i++) {
+                        String field = fields.get(i);
+                        Integer targetType = targetTypes.get(field.toLowerCase(Locale.ROOT));
+                        if (targetType == null) throw new SQLException("目标表缺少字段 " + field);
+                        bindTargetValue(ps, i + 1, targetType, row.get(field), field);
                     }
                     ps.addBatch();
                 }
                 ps.executeBatch();
-                db.commit();
             }
+            if (transactional) db.commit();
+        } catch (SQLException | RuntimeException failure) {
+            if (transactional) {
+                try {
+                    db.rollback();
+                } catch (SQLException rollbackFailure) {
+                    failure.addSuppressed(rollbackFailure);
+                }
+            }
+            throw failure;
         }
     }
 
