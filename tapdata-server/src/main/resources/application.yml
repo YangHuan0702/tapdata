@@ -20,7 +20,7 @@ mybatis-plus:
 spring.web.error.include-message: always
 
 kubernetes:
-  master-url: ${KUBERNETES_MASTER_URL:https://43.136.81.102:6443}
+  master-url: ${KUBERNETES_MASTER_URL:https://kubernetes.default.svc:6443}
   kubeconfig: ${KUBERNETES_KUBECONFIG:/data/config/kubeconfig}
   namespace: ${KUBERNETES_NAMESPACE:halosky}
   image: ${KUBERNETES_IMAGE:124.222.172.18:80/halo/tapdata-run:0.1.0}
