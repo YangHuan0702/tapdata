@@ -1,6 +1,7 @@
 package com.tapdata.run.repository;
 
 import com.tapdata.engine.Connection;
+import com.tapdata.engine.LogSanitizer;
 import com.tapdata.run.config.DatabaseConfig;
 import com.tapdata.run.config.RunOptions;
 import tools.jackson.databind.JsonNode;
@@ -67,21 +68,26 @@ public final class FlowRepository {
             ps.setString(2, options.executionId());
             ps.executeUpdate();
         } catch (SQLException failure) {
-            System.err.printf("executionId=%s 无法写入进度 SQLState=%s%n", options.executionId(), failure.getSQLState());
+            System.err.printf("executionId=%s 无法写入进度 SQLState=%s %s%n",
+                    options.executionId(), failure.getSQLState(), LogSanitizer.clean(failure.toString()));
         }
     }
 
-    public void recordFailure(String node, Exception error) {
+    public void recordFailure(String stage, Exception error) {
         var trace = new java.io.StringWriter();
         error.printStackTrace(new java.io.PrintWriter(trace));
+        String message = LogSanitizer.clean(stage + " 失败 · " + error);
+        String stack = LogSanitizer.clean(trace.toString());
+        System.err.printf("executionId=%s %s%n%s%n", options.executionId(), message, stack);
+        // Keep the original node exception if execute() later throws a wrapper.
         try (var db = open(); var ps = db.prepareStatement("""
                 UPDATE execution SET detail=coalesce(detail,'{}') || ?::jsonb
-                WHERE id=? AND state='RUNNING'
+                WHERE id=? AND state='RUNNING' AND detail->>'trace' IS NULL
                 """)) {
-            ps.setString(1, JSON.writeValueAsString(Map.of("error", node + " " + error,
-                    "trace", trace.toString().substring(0, Math.min(20000, trace.getBuffer().length())))));
+            ps.setString(1, JSON.writeValueAsString(Map.of("error", message,
+                    "trace", stack.substring(0, Math.min(20000, stack.length())))));
             ps.setString(2, options.executionId());
-            ps.executeUpdate();
+            if (ps.executeUpdate() == 1) progress(stage + " 失败，请查看异常堆栈");
         } catch (Exception reporting) {
             error.addSuppressed(reporting);
         }

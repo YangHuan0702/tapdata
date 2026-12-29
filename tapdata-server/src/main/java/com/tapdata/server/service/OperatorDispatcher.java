@@ -1,5 +1,6 @@
 package com.tapdata.server.service;
 
+import com.tapdata.engine.LogSanitizer;
 import io.fabric8.kubernetes.client.KubernetesClientException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -19,6 +20,7 @@ import java.util.Map;
 public class OperatorDispatcher {
     private final JdbcClient db;
     private final JobService jobs;
+    private final FlinkLogCollector logs;
     private final ObjectMapper mapper;
     private boolean offline;
     private final Map<String, String> lastStatus = new java.util.HashMap<>();
@@ -130,7 +132,7 @@ public class OperatorDispatcher {
         log.error("提交 FlinkDeployment 失败 executionId={}", job.id(), e);
         var trace = new StringWriter();
         e.printStackTrace(new PrintWriter(trace));
-        finish(job, "FAILED", Map.of("error", String.valueOf(e.getMessage()), "trace", trace.toString()));
+        finish(job, "FAILED", Map.of("error", LogSanitizer.clean(String.valueOf(e.getMessage())), "trace", LogSanitizer.clean(trace.toString())));
     }
 
     private void reconcile(Job job) {
@@ -148,7 +150,10 @@ public class OperatorDispatcher {
             return;
         }
         if (!job.state().equals("RUNNING")) {
-            if (resource.getMetadata().getDeletionTimestamp() == null) jobs.delete(resource);
+            if (resource.getMetadata().getDeletionTimestamp() == null) {
+                if (job.state().equals("STOPPING")) logs.capture(job, true);
+                jobs.delete(resource);
+            }
             return;
         }
         JsonNode status = mapper.valueToTree(resource.getStatus());
@@ -156,12 +161,16 @@ public class OperatorDispatcher {
         String state = status.path("jobStatus").path("state").asText("");
         String error = status.path("error").asText("");
         if ("FINISHED".equals(state)) {
+            logs.capture(job, true);
             finish(job, "SUCCESS", Map.of("jobName", job.operatorName()));
         } else if ("FAILED".equals(state) || "CANCELED".equals(state)
                 || "ERROR".equals(status.path("jobManagerDeploymentStatus").asText(""))
                 || "FAILED".equals(status.path("lifecycleState").asText(""))) {
-            finish(job, "FAILED", Map.of("error", error.isBlank() ? "Flink 任务异常 " + state : error,
+            logs.capture(job, true);
+            finish(job, "FAILED", Map.of("error", error.isBlank() ? "Flink 任务异常 " + state : LogSanitizer.clean(error),
                     "jobName", job.operatorName()));
+        } else {
+            logs.capture(job, false);
         }
     }
 

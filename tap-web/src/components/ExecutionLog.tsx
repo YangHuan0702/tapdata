@@ -3,6 +3,52 @@ import { request, type Run } from '../api';
 
 type Event = { id: number; loggedAt: string; message: string };
 
+type PodLog = { pod: string; component: string; restart: number; content: string; updatedAt: string };
+
+function FlinkLogs({ run }: { run: Run }) {
+  const [logs, setLogs] = useState<PodLog[]>([]);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    let timer: number;
+    async function load() {
+      try {
+        const result = await request<PodLog[]>('/runs/' + run.id + '/pod-logs');
+        if (!active) return;
+        setLogs(result);
+        setFailed(false);
+      } catch {
+        if (active) setFailed(true);
+      }
+      if (active && !run.finishedAt) timer = window.setTimeout(load, 3000);
+    }
+    load();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [run.id, run.finishedAt]);
+
+  return (
+    <div className="flink-logs">
+      <strong>Flink 容器日志</strong>
+      <small>每个容器最近 300 行，最多 64 KiB</small>
+      {failed && <p role="alert">容器日志刷新失败</p>}
+      {!failed && !logs.length && (
+        <small>{run.finishedAt ? '未采集到容器日志' : '等待容器启动并输出日志'}</small>
+      )}
+      {logs.map(log => (
+        <details key={log.pod + '/' + log.restart} className="error-trace">
+          <summary>
+            {log.component} · {log.pod} · 第 {log.restart + 1} 次启动 · {new Date(log.updatedAt).toLocaleTimeString()}
+          </summary>
+          <pre>{log.content}</pre>
+        </details>
+      ))}
+    </div>
+  );
+}
+
 export function elapsed(start: string, now = Date.now()) {
   const seconds = Math.max(0, Math.floor((now - Date.parse(start)) / 1000));
   return seconds < 60 ? seconds + ' 秒' : Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒';
@@ -55,6 +101,7 @@ export default function ExecutionLog({ run }: { run: Run }) {
           </li>
         ))}
       </ol>
+      <FlinkLogs run={run} />
     </section>
   );
 }

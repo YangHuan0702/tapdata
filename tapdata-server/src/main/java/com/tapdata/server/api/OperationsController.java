@@ -111,6 +111,14 @@ public class OperationsController {
                 """).param(id).query().listOfRows();
     }
 
+    @GetMapping("/runs/{id}/pod-logs")
+    List<Map<String, Object>> podLogs(@PathVariable String id) {
+        return db.sql("""
+                SELECT pod_name AS "pod", component, restart, content, updated_at AS "updatedAt"
+                FROM execution_pod_log WHERE execution_id=? ORDER BY updated_at DESC LIMIT 8
+                """).param(id).query().listOfRows();
+    }
+
     @PutMapping("/runs/{id}/ack")
     void acknowledge(@PathVariable String id) {
         db.sql("UPDATE execution SET acknowledged=true WHERE id=?").param(id).update();

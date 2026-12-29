@@ -19,6 +19,7 @@ public final class DatabaseConfig {
 
     private DatabaseConfig(Map<?, ?> source, Map<String, String> env) {
         url = value(source, env, "url", "DB_URL");
+        credentials.setProperty("connectTimeout", "5");
         credentials.setProperty("user", value(source, env, "username", "DB_USERNAME"));
         credentials.setProperty("password", value(source, env, "password", "DB_PASSWORD"));
     }

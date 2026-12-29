@@ -17,15 +17,28 @@ import java.util.Map;
 
 public final class TapdataRunApplication {
     public static void main(String[] args) throws Exception {
-        var options = RunOptions.parse(args);
-        var repository = new FlowRepository(options);
-        repository.progress("运行包已启动，正在读取发布版本 " + options.versionId());
-        var plan = FlowPlanner.plan(options.flowId(), repository.loadGraph());
-        repository.progress("已解析 " + plan.nodes().size() + " 个节点，正在构建 Flink 执行图");
-        var environment = StreamExecutionEnvironment.getExecutionEnvironment();
-        build(environment, options, plan);
-        repository.progress("执行图已生成，正在启动 Flink 作业");
-        environment.execute("tapdata-" + options.executionId());
+        FlowRepository repository = null;
+        String stage = "读取启动配置";
+        try {
+            var options = RunOptions.parse(args);
+            repository = new FlowRepository(options);
+            stage = "读取发布版本 " + options.versionId();
+            repository.progress("运行包已启动，正在" + stage);
+            var graph = repository.loadGraph();
+            stage = "解析流程图";
+            var plan = FlowPlanner.plan(options.flowId(), graph);
+            stage = "构建 Flink 执行图";
+            repository.progress("已解析 " + plan.nodes().size() + " 个节点，正在" + stage);
+            var environment = StreamExecutionEnvironment.getExecutionEnvironment();
+            build(environment, options, plan);
+            stage = "执行 Flink 作业";
+            repository.progress("执行图已生成，正在启动 Flink 作业");
+            environment.execute("tapdata-" + options.executionId());
+        } catch (Exception failure) {
+            if (repository != null) repository.recordFailure(stage, failure);
+            else failure.printStackTrace(System.err);
+            throw failure;
+        }
     }
 
     static void build(StreamExecutionEnvironment environment, RunOptions options, FlowPlan plan) {

@@ -161,3 +161,4 @@ body { background: #f3f5f8; }
 .execution-log li:first-child { font-weight:600; color:#214f8b }
 .execution-log time { flex-shrink:0; font-weight:400 }
 .execution-log p[role=alert] { color:#a83d28 }
+.flink-logs { margin-top:12px; border-top:1px solid #dfe5ee; padding-top:12px; overflow-wrap:anywhere }

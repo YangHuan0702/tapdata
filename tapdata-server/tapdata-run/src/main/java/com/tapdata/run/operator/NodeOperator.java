@@ -68,7 +68,8 @@ public final class NodeOperator implements MapFunction<List<Map<String,Object>>,
             }
             default -> throw new IllegalArgumentException("未知节点类型 " + node.category());
         }
-        repository.record(node.id(), Map.of("label", data.path("label").asText(), "role", node.category(),
+        // The execution_event_change trigger emits one completion event from these metrics.
+        repository.record(node.id(), Map.of("label", data.path("label").asText().isBlank() ? node.id() : data.path("label").asText(), "role", node.category(),
                 "inputs", input.size(), "outputs", rows.size(), "retries", 0,
                 "ms", (System.nanoTime() - start) / 1_000_000.0), cursor);
         System.out.printf("executionId=%s nodeId=%s 完成，输出 %d 行%n", options.executionId(), node.id(), rows.size());
