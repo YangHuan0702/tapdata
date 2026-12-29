@@ -25,6 +25,11 @@ export default function Inspector({
   preview: () => void;
 }) {
   const file = isFileKind(d.kind);
+  const selectedConnection = connections.find((c) => c.id === d.connectionId);
+  const localTargetPath =
+    d.kind === 'local' && selectedConnection?.rootDirectory && d.filePath
+      ? `${selectedConnection.rootDirectory.replace(/\/+$/, '')}/${d.filePath.replace(/^\/+/, '')}`
+      : '';
   const [tables, setTables] = useState<Tables>({});
   const [error, setError] = useState('');
   async function load() {
@@ -114,14 +119,28 @@ export default function Inspector({
           ) : (
             <>
               <label className="form-label">
-                {file ? '目标路径' : d.kind === 'kafka' ? 'Topic' : '目标表'}
+                {d.kind === 'local'
+                  ? '目标文件路径（相对连接根目录）'
+                  : file
+                    ? '目标路径'
+                    : d.kind === 'kafka'
+                      ? 'Topic'
+                      : '目标表'}
                 <input
                   list="objects"
+                  placeholder={d.kind === 'local' ? 'orders/output.csv' : undefined}
                   value={(file ? d.filePath : d.table) || ''}
                   onChange={(e) =>
                     update(file ? { filePath: e.target.value } : { table: e.target.value })
                   }
                 />
+                {d.kind === 'local' && (
+                  <small>
+                    {localTargetPath
+                      ? `最终写入位置：${localTargetPath}`
+                      : `文件路径会拼接到连接根目录 ${selectedConnection?.rootDirectory || ''}`}
+                  </small>
+                )}
               </label>
               <datalist id="objects">
                 {Object.keys(tables).map((key) => (

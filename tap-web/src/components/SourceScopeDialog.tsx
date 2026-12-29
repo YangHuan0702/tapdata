@@ -128,7 +128,7 @@ export default function SourceScopeDialog({ data, onClose, onApply }: Props) {
         {file ? (
           <>
             <label className="form-label">
-              {data.kind === 's3' ? '对象键' : '相对文件路径'}
+              {data.kind === 's3' ? '对象键' : '相对连接根目录的文件路径'}
               <input
                 list="resources"
                 autoFocus
@@ -140,6 +140,9 @@ export default function SourceScopeDialog({ data, onClose, onApply }: Props) {
                 placeholder="orders/daily.csv"
                 onChange={(e) => setPath(e.target.value)}
               />
+            {data.kind === 'local' && (
+              <small>此处只填写根目录下的文件路径，不需要重复输入连接中配置的根目录。</small>
+            )}
             </label>
             <label className="form-label">
               文件格式

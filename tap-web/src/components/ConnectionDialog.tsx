@@ -89,7 +89,7 @@ export default function ConnectionDialog({
           }}
         >
           <p className="modal-description">
-            连接可供多个流程复用。文件路径、表名、查询或 Topic 在编排节点中填写。
+            连接可供多个流程复用。文件连接在这里设置根目录，具体读写文件在流程节点中设置。
           </p>
           <label className="form-label">
             连接名称
@@ -139,7 +139,7 @@ export default function ConnectionDialog({
             </>
           ) : kind === 'local' ? (
             <label className="form-label">
-              服务端根目录
+                本地连接根目录
               <input
                 name="rootDirectory"
                 defaultValue={initial?.rootDirectory}
@@ -148,7 +148,7 @@ export default function ConnectionDialog({
                 maxLength={1024}
                 placeholder="/data/imports"
               />
-              <small>填写运行服务可访问的绝对路径。使用容器时填写容器内的挂载路径。</small>
+              <small>这是文件读写的基础目录。流程节点填写相对路径，例如 orders/output.csv。请填写服务端可访问的绝对路径，使用容器时填写容器内的挂载路径。</small>
             </label>
           ) : (
             <>
