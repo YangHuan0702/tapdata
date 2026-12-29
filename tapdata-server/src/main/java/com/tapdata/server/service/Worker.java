@@ -29,6 +29,8 @@ import org.apache.parquet.hadoop.ParquetReader;
 import org.apache.parquet.hadoop.ParquetWriter;
 import com.tapdata.server.api.ConnectionController.Connection;
 import org.springframework.stereotype.Service;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -37,6 +39,7 @@ import tools.jackson.databind.node.ArrayNode;
 /** Java-native execution engine for flow inspection and batch runs. */
 @Service
 public class Worker {
+    private static final Logger log = LoggerFactory.getLogger(Worker.class);
     private static final int MAX_ROWS = 100_000;
     private static final long MAX_BYTES = 64L * 1024 * 1024;
     private static final Set<String> DATABASES = Set.of("postgres", "mysql", "warehouse");
@@ -70,9 +73,13 @@ public class Worker {
             Thread.currentThread().interrupt();
             return error("执行已中止");
         } catch (Exception e) {
+            log.error("Worker action failed, executionId={}", id, e);
             String reason = e instanceof IllegalArgumentException || e instanceof SQLException
                     ? String.valueOf(e.getMessage()) : e.getClass().getSimpleName();
-            return error(reason == null || reason.isBlank() ? "执行失败" : reason.substring(0, Math.min(250, reason.length())));
+            ObjectNode failure = mapper.createObjectNode();
+            failure.put("error", reason == null || reason.isBlank() ? "执行失败" : reason.substring(0, Math.min(250, reason.length())));
+            failure.put("trace", stackTrace(e));
+            return failure;
         } finally {
             running.remove(id);
             slots.release();
@@ -264,4 +271,10 @@ public class Worker {
     private String identifier(String value,String kind){require(value!=null&&!value.isBlank()&&Arrays.stream(value.split("\\.")).allMatch(x->IDENTIFIER.matcher(x).matches()),"表名或列名无效");String q="postgres".equals(kind)?"\"":"`";String e="postgres".equals(kind)?"\"":"`";return Arrays.stream(value.split("\\.")).map(x->q+x+e).collect(Collectors.joining("."));}
     private void require(boolean condition,String message){if(!condition)throw new IllegalArgumentException(message);}
     private JsonNode error(String reason){ObjectNode n=mapper.createObjectNode();n.put("error",reason);return n;}
+    private String stackTrace(Throwable error) {
+        StringWriter output = new StringWriter();
+        error.printStackTrace(new PrintWriter(output));
+        String trace = output.toString();
+        return trace.length() <= 20000 ? trace : trace.substring(0, 20000) + "\n... 堆栈已截断";
+    }
 }

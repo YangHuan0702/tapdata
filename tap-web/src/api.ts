@@ -118,6 +118,7 @@ export type Metric = {
 };
 export type Report = {
   error?: string;
+  trace?: string;
   label?: string;
   node?: string;
   message?: string;

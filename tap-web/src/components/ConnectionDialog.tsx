@@ -27,6 +27,7 @@ export default function ConnectionDialog({
   const [port, setPort] = useState(String(initial?.port || 3306));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [trace, setTrace] = useState('');
   const [step, setStep] = useState(initial ? 2 : 1);
   const [tested, setTested] = useState(false);
   return (
@@ -59,6 +60,7 @@ export default function ConnectionDialog({
             const field = (name: string) => String(form.get(name) || '').trim();
             setSaving(true);
             setError('');
+            setTrace('');
             try {
               const config = {
                 kind,
@@ -73,8 +75,12 @@ export default function ConnectionDialog({
                 password: field('password'),
               };
               if ((event.nativeEvent as SubmitEvent).submitter?.getAttribute('value') === 'test') {
-                const result = await send<{ error?: string }>('/connections/test', config);
-                if (result.error) throw Error(result.error);
+                const result = await send<{ error?: string; trace?: string }>('/connections/test', config);
+                if (result.error) {
+                  setError(result.error);
+                  setTrace(result.trace || '');
+                  return;
+                }
                 setTested(true);
               } else {
                 const saved = await createConnection(config, initial?.id);
@@ -83,6 +89,7 @@ export default function ConnectionDialog({
               }
             } catch (e) {
               setError(message(e));
+              setTrace('');
             } finally {
               setSaving(false);
             }
@@ -198,6 +205,12 @@ export default function ConnectionDialog({
           )}
           {tested && <p>连接测试通过</p>}
           {error && <p role="alert">{error}</p>}
+          {trace && (
+            <details className="error-trace">
+              <summary>查看异常堆栈</summary>
+              <pre>{trace}</pre>
+            </details>
+          )}
           <div className="modal-actions">
             <button type="button" className="button button-light" onClick={onClose}>
               取消

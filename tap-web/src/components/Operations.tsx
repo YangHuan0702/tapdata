@@ -12,10 +12,18 @@ export function Results({ report, onFocus }: { report: Report; onFocus?: (id: st
   return (
     <div className="results">
       {report.error && (
-        <p role="alert">
-          {report.label} {report.error}{' '}
-          {report.node && onFocus && <button onClick={() => onFocus(report.node!)}>定位节点</button>}
-        </p>
+        <div className="execution-error">
+          <p role="alert">
+            {report.label} {report.error}{' '}
+            {report.node && onFocus && <button onClick={() => onFocus(report.node!)}>定位节点</button>}
+          </p>
+          {report.trace && (
+            <details className="error-trace">
+              <summary>查看异常堆栈</summary>
+              <pre>{report.trace}</pre>
+            </details>
+          )}
+        </div>
       )}
       {[report.before, report.after].map((rows, i) => {
         if (!rows) return null;

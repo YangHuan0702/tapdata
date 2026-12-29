@@ -1,8 +1,12 @@
 package com.tapdata.server.api;
 
 import java.util.*;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.util.concurrent.Semaphore;
 import com.tapdata.server.service.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -10,23 +14,28 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 @RestController
 @RequestMapping("/api/v1")
 public class OperationsController {
+    private static final Logger log = LoggerFactory.getLogger(OperationsController.class);
     private final JdbcClient db;
     private final Worker worker;
     private final FlowService flows;
     private final ConnectionController connections;
     private final JobService jobs;
+    private final ObjectMapper mapper;
     private final Semaphore slots = new Semaphore(2);
 
-    public OperationsController(JdbcClient db, Worker worker, FlowService flows, ConnectionController connections, JobService jobs) {
+    public OperationsController(JdbcClient db, Worker worker, FlowService flows, ConnectionController connections, JobService jobs, ObjectMapper mapper) {
         this.db = db;
         this.worker = worker;
         this.flows = flows;
         this.connections = connections;
         this.jobs = jobs;
+        this.mapper = mapper;
     }
 
     @PostMapping("/inspect/{action:preview|validate|format}")
@@ -160,12 +169,23 @@ public class OperationsController {
             if (!result.has("error")) state = "SUCCESS";
             detail = result.toString();
         } catch (RuntimeException exception) {
-            detail = "{\"error\":\"任务配置读取失败，请检查版本和连接\"}";
+            log.error("Flow execution setup failed, flowId={}, executionId={}", job.flowId(), job.id(), exception);
+            ObjectNode failure = mapper.createObjectNode();
+            failure.put("error", "任务配置读取失败，请检查版本和连接");
+            failure.put("trace", stackTrace(exception));
+            detail = failure.toString();
         } finally {
             db.sql("""
                 UPDATE execution SET state=CASE WHEN state='STOPPING' THEN 'STOPPED' ELSE ? END,
                   detail=?::jsonb, finished_at=now() WHERE id=?
                 """).params(state,detail,job.id()).update();
         }
+    }
+
+    private static String stackTrace(Throwable error) {
+        StringWriter output = new StringWriter();
+        error.printStackTrace(new PrintWriter(output));
+        String trace = output.toString();
+        return trace.length() <= 20000 ? trace : trace.substring(0, 20000) + "\n... 堆栈已截断";
     }
 }
