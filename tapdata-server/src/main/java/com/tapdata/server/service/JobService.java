@@ -1,9 +1,12 @@
 package com.tapdata.server.service;
 
-import io.fabric8.kubernetes.api.model.GenericKubernetesResource;
+import io.fabric8.kubernetes.api.model.Namespaced;
+import io.fabric8.kubernetes.client.CustomResource;
+import io.fabric8.kubernetes.model.annotation.Group;
+import io.fabric8.kubernetes.model.annotation.Plural;
+import io.fabric8.kubernetes.model.annotation.Version;
 import io.fabric8.kubernetes.api.model.ObjectMetaBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
-import io.fabric8.kubernetes.client.dsl.base.ResourceDefinitionContext;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -15,9 +18,11 @@ import java.util.Map;
 @Service
 @RequiredArgsConstructor
 public class JobService {
-    private static final ResourceDefinitionContext DEPLOYMENTS = new ResourceDefinitionContext.Builder()
-            .withGroup("flink.apache.org").withVersion("v1beta1").withPlural("flinkdeployments")
-            .withKind("FlinkDeployment").withNamespaced(true).build();
+    @Group("flink.apache.org")
+    @Version("v1beta1")
+    @Plural("flinkdeployments")
+    public static class FlinkDeployment extends CustomResource<Map<String, Object>, Map<String, Object>>
+            implements Namespaced {}
 
     private final KubernetesClient client;
 
@@ -41,13 +46,13 @@ public class JobService {
         }
     }
 
-    GenericKubernetesResource deployment(String name, String flow, String version, String execution) {
+    FlinkDeployment deployment(String name, String flow, String version, String execution) {
         var job = Map.of("jarURI", jarUri, "entryClass", entryClass,
                 "args", List.of("--flow-id", flow, "--version-id", version, "--execution-id", execution),
                 "parallelism", 1, "upgradeMode", "stateless");
         var container = Map.of("name", "flink-main-container",
                 "envFrom", List.of(Map.of("secretRef", Map.of("name", secret))));
-        var spec = Map.of("image", image, "flinkVersion", "v1_20", "serviceAccount", serviceAccount,
+        Map<String, Object> spec = Map.of("image", image, "flinkVersion", "v1_20", "serviceAccount", serviceAccount,
                 "podTemplate", Map.of("spec", Map.of("containers", List.of(container))),
                 "flinkConfiguration", Map.of("restart-strategy.type", "none",
                         "jobmanager.memory.jvm-metaspace.size", "128m",
@@ -58,32 +63,36 @@ public class JobService {
                 "jobManager", Map.of("resource", Map.of("memory", jobMemory, "cpu", 1)),
                 "taskManager", Map.of("resource", Map.of("memory", taskMemory, "cpu", 1), "replicas", 1),
                 "job", job);
-        var resource = new GenericKubernetesResource();
-        resource.setApiVersion("flink.apache.org/v1beta1");
-        resource.setKind("FlinkDeployment");
+        var resource = new FlinkDeployment();
         resource.setMetadata(new ObjectMetaBuilder().withName(name).withNamespace(namespace)
                 .addToLabels("tapdata-execution", execution).build());
-        resource.setAdditionalProperty("spec", spec);
+        resource.setSpec(spec);
         return resource;
     }
 
     public void submit(String name, String flow, String version, String execution) {
         checkTarget();
-        client.genericKubernetesResources(DEPLOYMENTS).inNamespace(namespace)
-                .resource(deployment(name, flow, version, execution)).create();
+        var resource = deployment(name, flow, version, execution);
+        // Distinguish local encoding errors from uncertain transport failures before create().
+        try {
+            client.getKubernetesSerialization().asJson(resource);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("FlinkDeployment 序列化失败，创建请求未发送", e);
+        }
+        client.resources(FlinkDeployment.class).inNamespace(namespace).resource(resource).create();
     }
 
-    public GenericKubernetesResource find(String name, String execution) {
+    public FlinkDeployment find(String name, String execution) {
         checkTarget();
-        var resource = client.genericKubernetesResources(DEPLOYMENTS).inNamespace(namespace).withName(name).get();
+        var resource = client.resources(FlinkDeployment.class).inNamespace(namespace).withName(name).get();
         if (resource != null && !execution.equals(resource.getMetadata().getLabels().get("tapdata-execution"))) {
             throw new IllegalStateException("FlinkDeployment 执行标识不匹配");
         }
         return resource;
     }
 
-    public void delete(GenericKubernetesResource resource) {
+    public void delete(FlinkDeployment resource) {
         checkTarget();
-        client.genericKubernetesResources(DEPLOYMENTS).inNamespace(namespace).resource(resource).delete();
+        client.resources(FlinkDeployment.class).inNamespace(namespace).resource(resource).delete();
     }
 }

@@ -151,7 +151,7 @@ public class OperatorDispatcher {
             if (resource.getMetadata().getDeletionTimestamp() == null) jobs.delete(resource);
             return;
         }
-        JsonNode status = mapper.valueToTree(resource.getAdditionalProperties().get("status"));
+        JsonNode status = mapper.valueToTree(resource.getStatus());
         progress(job, describe(status));
         String state = status.path("jobStatus").path("state").asText("");
         String error = status.path("error").asText("");

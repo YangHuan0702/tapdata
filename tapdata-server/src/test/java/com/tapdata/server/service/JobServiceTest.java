@@ -22,13 +22,42 @@ class JobServiceTest {
         verifyNoMoreInteractions(client);
     }
 
-    @Test
-    void pinsVersionAndInjectsSecretWithoutCredentialsInArguments() {
-        var jobs = new JobService(mock(KubernetesClient.class));
+    private JobService configured(KubernetesClient client) {
+        var jobs = new JobService(client);
         for (String key : new String[]{"namespace","image","jarUri","entryClass","secret","serviceAccount"})
             ReflectionTestUtils.setField(jobs, key, key);
+        ReflectionTestUtils.setField(jobs, "master", "https://remote:6443");
+        return jobs;
+    }
+
+    @Test
+    void encodingFailureNeverReachesCreate() throws Exception {
+        var client = mock(KubernetesClient.class);
+        var serializer = mock(io.fabric8.kubernetes.client.utils.KubernetesSerialization.class);
+        when(client.getMasterUrl()).thenReturn(URI.create("https://remote:6443").toURL());
+        when(client.getKubernetesSerialization()).thenReturn(serializer);
+        when(serializer.asJson(any())).thenThrow(new IllegalArgumentException("cannot encode"));
+        var jobs = configured(client);
+        var error = assertThrows(IllegalStateException.class, () -> jobs.submit("tapdata-x", "f", "v", "x"));
+        assertTrue(error.getMessage().contains("未发送"));
+        verify(client, never()).resources(JobService.FlinkDeployment.class);
+    }
+
+    @Test
+    void pinsVersionAndInjectsSecretWithoutCredentialsInArguments() {
+        var jobs = configured(mock(KubernetesClient.class));
         var cr = jobs.deployment("tapdata-x", "f", "v", "x");
-        var spec = new ObjectMapper().valueToTree(cr.getAdditionalProperties().get("spec"));
+        var serializer = new io.fabric8.kubernetes.client.utils.KubernetesSerialization();
+        var json = serializer.asJson(cr);
+        var wire = new ObjectMapper().readTree(json);
+        assertEquals("flink.apache.org/v1beta1", wire.path("apiVersion").asText());
+        assertEquals("FlinkDeployment", wire.path("kind").asText());
+        assertEquals("tapdata-x", wire.at("/metadata/name").asText());
+        var response = serializer.unmarshal("""
+                {"apiVersion":"flink.apache.org/v1beta1","kind":"FlinkDeployment","status":{"lifecycleState":"STABLE"}}
+                """, JobService.FlinkDeployment.class);
+        assertEquals("STABLE", response.getStatus().get("lifecycleState"));
+        var spec = wire.path("spec");
         assertEquals("FlinkDeployment", cr.getKind());
         assertEquals("x", cr.getMetadata().getLabels().get("tapdata-execution"));
         assertEquals("secret", spec.at("/podTemplate/spec/containers/0/envFrom/0/secretRef/name").asText());
