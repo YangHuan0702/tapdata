@@ -1,29 +1,25 @@
 package com.tapdata.run.repository;
 
 import com.tapdata.engine.Connection;
+import com.tapdata.run.config.DatabaseConfig;
 import com.tapdata.run.config.RunOptions;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.Map;
-import java.util.Objects;
 
 public final class FlowRepository {
     private static final ObjectMapper JSON = new ObjectMapper();
     private final RunOptions options;
+    private final DatabaseConfig database = DatabaseConfig.load();
 
     public FlowRepository(RunOptions options) {
         this.options = options;
     }
 
     private java.sql.Connection open() throws SQLException {
-        return DriverManager.getConnection(required("DB_URL"), required("DB_USERNAME"), required("DB_PASSWORD"));
-    }
-
-    private String required(String key) {
-        return Objects.requireNonNull(System.getenv(key), "缺少数据库配置 " + key);
+        return database.open();
     }
 
     public JsonNode loadGraph() throws SQLException {

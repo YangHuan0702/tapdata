@@ -23,6 +23,7 @@ dependencies {
     compileOnly "org.apache.flink:flink-clients:${flinkVersion}"
     implementation "tools.jackson.core:jackson-databind:3.1.4"
     implementation("org.apache.hadoop:hadoop-common:3.4.1") { exclude group: "org.slf4j", module: "slf4j-reload4j" }
+    implementation 'org.yaml:snakeyaml:2.5'
     implementation 'org.postgresql:postgresql:42.7.5'
     implementation 'com.mysql:mysql-connector-j:9.2.0'
     implementation 'com.clickhouse:clickhouse-jdbc:0.7.2'

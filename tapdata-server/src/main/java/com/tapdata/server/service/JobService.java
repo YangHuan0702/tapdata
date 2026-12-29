@@ -31,7 +31,6 @@ public class JobService {
     @Value("${kubernetes.image}") private String image;
     @Value("${kubernetes.jar-uri}") private String jarUri;
     @Value("${kubernetes.entry-class}") private String entryClass;
-    @Value("${kubernetes.database-secret}") private String secret;
     @Value("${kubernetes.service-account}") private String serviceAccount;
 
     @Value("${kubernetes.job-manager-memory:512m}") private String jobMemory = "512m";
@@ -50,10 +49,8 @@ public class JobService {
         var job = Map.of("jarURI", jarUri, "entryClass", entryClass,
                 "args", List.of("--flow-id", flow, "--version-id", version, "--execution-id", execution),
                 "parallelism", 1, "upgradeMode", "stateless");
-        var container = Map.of("name", "flink-main-container",
-                "envFrom", List.of(Map.of("secretRef", Map.of("name", secret))));
-        Map<String, Object> spec = Map.of("image", image, "flinkVersion", "v1_20", "serviceAccount", serviceAccount,
-                "podTemplate", Map.of("spec", Map.of("containers", List.of(container))),
+        Map<String, Object> spec = Map.of("image", image, "imagePullPolicy", "Always",
+                "flinkVersion", "v1_20", "serviceAccount", serviceAccount,
                 "flinkConfiguration", Map.of("restart-strategy.type", "none",
                         "jobmanager.memory.jvm-metaspace.size", "128m",
                         "jobmanager.memory.jvm-overhead.min", "64m",

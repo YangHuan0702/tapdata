@@ -1,0 +1,5 @@
+# TapData 元数据库。构建镜像前配置为 Flink 集群可访问的地址。
+datasource:
+  url: jdbc:postgresql://124.222.172.18:5432/tapdata
+  username: tapdata
+  password: tapdata

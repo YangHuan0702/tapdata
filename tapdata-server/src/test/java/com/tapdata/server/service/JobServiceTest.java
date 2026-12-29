@@ -24,7 +24,7 @@ class JobServiceTest {
 
     private JobService configured(KubernetesClient client) {
         var jobs = new JobService(client);
-        for (String key : new String[]{"namespace","image","jarUri","entryClass","secret","serviceAccount"})
+        for (String key : new String[]{"namespace","image","jarUri","entryClass","serviceAccount"})
             ReflectionTestUtils.setField(jobs, key, key);
         ReflectionTestUtils.setField(jobs, "master", "https://remote:6443");
         return jobs;
@@ -44,7 +44,7 @@ class JobServiceTest {
     }
 
     @Test
-    void pinsVersionAndInjectsSecretWithoutCredentialsInArguments() {
+    void pinsVersionWithoutDatabaseSecretOrCredentials() {
         var jobs = configured(mock(KubernetesClient.class));
         var cr = jobs.deployment("tapdata-x", "f", "v", "x");
         var serializer = new io.fabric8.kubernetes.client.utils.KubernetesSerialization();
@@ -60,7 +60,9 @@ class JobServiceTest {
         var spec = wire.path("spec");
         assertEquals("FlinkDeployment", cr.getKind());
         assertEquals("x", cr.getMetadata().getLabels().get("tapdata-execution"));
-        assertEquals("secret", spec.at("/podTemplate/spec/containers/0/envFrom/0/secretRef/name").asText());
+        assertEquals("Always", spec.path("imagePullPolicy").asText());
+        assertFalse(json.contains("secretRef"));
+        assertFalse(json.contains("DB_PASSWORD"));
         assertEquals("[\"--flow-id\",\"f\",\"--version-id\",\"v\",\"--execution-id\",\"x\"]",
                 spec.at("/job/args").toString());
     }
