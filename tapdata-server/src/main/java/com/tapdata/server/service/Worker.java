@@ -240,7 +240,64 @@ public class Worker {
         if("local".equals(c.kind())){writeFile(localPath(c,node.path("filePath").asText()),node,rows);return;}
         if("s3".equals(c.kind())){byte[] raw=encodeFile(node,rows);try(S3Client s3=S3Client.builder().region(Region.of(c.region())).build()){s3.putObject(PutObjectRequest.builder().bucket(c.bucket()).key(node.path("filePath").asText()).build(),RequestBody.fromBytes(raw));}return;}
         if("kafka".equals(c.kind())){writeKafka(c,node,rows);return;}
-        require(DATABASES.contains(c.kind()),"不支持的目标类型"); String table=identifier(node.path("table").asText(),c.kind());List<String> fields=new ArrayList<>(rows.get(0).keySet());String sql="INSERT INTO "+table+" ("+fields.stream().map(f->identifier(f,c.kind())).collect(Collectors.joining(","))+") VALUES ("+String.join(",",Collections.nCopies(fields.size(),"?"))+")";try(java.sql.Connection db=open(c,30,false);PreparedStatement ps=db.prepareStatement(sql)){for(Map<String,Object> row:rows){for(int i=0;i<fields.size();i++)ps.setObject(i+1,row.get(fields.get(i)));ps.addBatch();}ps.executeBatch();db.commit();}
+        require(DATABASES.contains(c.kind()),"不支持的目标类型");
+        String rawTable=node.path("table").asText();
+        String table=identifier(rawTable,c.kind());
+        List<String> fields=new ArrayList<>(rows.get(0).keySet());
+        String sql="INSERT INTO "+table+" ("+fields.stream().map(f->identifier(f,c.kind())).collect(Collectors.joining(","))+") VALUES ("+String.join(",",Collections.nCopies(fields.size(),"?"))+")";
+        try(java.sql.Connection db=open(c,30,false)) {
+            Map<String,Integer> targetTypes=targetColumnTypes(db,table);
+            try(PreparedStatement ps=db.prepareStatement(sql)) {
+                for(Map<String,Object> row:rows) {
+                    for(int i=0;i<fields.size();i++) {
+                        String field=fields.get(i);
+                        Integer targetType=targetTypes.get(field.toLowerCase(Locale.ROOT));
+                        require(targetType!=null,"目标表缺少字段 "+field);
+                        bindTargetValue(ps,i+1,targetType,row.get(field),field);
+                    }
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+                db.commit();
+            }
+        }
+    }
+
+    private Map<String,Integer> targetColumnTypes(java.sql.Connection db,String table)throws SQLException {
+        try(PreparedStatement ps=db.prepareStatement("SELECT * FROM "+table+" WHERE 1=0");ResultSet rs=ps.executeQuery()) {
+            ResultSetMetaData metadata=rs.getMetaData();
+            Map<String,Integer> types=new HashMap<>();
+            for(int i=1;i<=metadata.getColumnCount();i++) types.put(metadata.getColumnLabel(i).toLowerCase(Locale.ROOT),metadata.getColumnType(i));
+            return types;
+        }
+    }
+
+    static void bindTargetValue(PreparedStatement statement,int index,int targetType,Object value,String field)throws SQLException {
+        if(value==null) { statement.setNull(index,targetType); return; }
+        switch(targetType) {
+            case Types.CHAR,Types.VARCHAR,Types.LONGVARCHAR,Types.NCHAR,Types.NVARCHAR,Types.LONGNVARCHAR,Types.CLOB,Types.NCLOB,Types.SQLXML -> {
+                if(value instanceof byte[] bytes) {
+                    try {
+                        statement.setString(index,StandardCharsets.UTF_8.newDecoder()
+                                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                                .decode(java.nio.ByteBuffer.wrap(bytes)).toString());
+                    } catch(java.nio.charset.CharacterCodingException e) {
+                        throw new SQLException("字段 "+field+" 是文本类型，但源值包含非 UTF-8 二进制数据",e);
+                    }
+                } else statement.setString(index,String.valueOf(value));
+            }
+            case Types.BINARY,Types.VARBINARY,Types.LONGVARBINARY,Types.BLOB -> {
+                if(value instanceof byte[] bytes) statement.setBytes(index,bytes);
+                else if(value instanceof Blob blob) statement.setBlob(index,blob);
+                else throw new SQLException("字段 "+field+" 是二进制类型，但源值类型为 "+value.getClass().getName());
+            }
+            default -> {
+                if(value instanceof byte[])
+                    throw new SQLException("字段 "+field+" 的目标类型为 "+targetType+"，源值是二进制数据");
+                statement.setObject(index,value,targetType);
+            }
+        }
     }
 
     private void writeKafka(Connection c,JsonNode node,List<Map<String,Object>> rows)throws Exception {Properties p=kafkaProperties(c,true);try(KafkaProducer<byte[],byte[]> producer=new KafkaProducer<>(p)){for(Map<String,Object> row:rows)producer.send(new ProducerRecord<>(node.path("table").asText(),mapper.writeValueAsBytes(row))).get(15,TimeUnit.SECONDS);}}
