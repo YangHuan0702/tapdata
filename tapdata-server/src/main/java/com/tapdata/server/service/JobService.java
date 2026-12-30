@@ -33,7 +33,7 @@ public class JobService {
     @Value("${kubernetes.entry-class}") private String entryClass;
     @Value("${kubernetes.service-account}") private String serviceAccount;
 
-    @Value("${kubernetes.job-manager-memory:512m}") private String jobMemory = "512m";
+    @Value("${kubernetes.job-manager-memory:384m}") private String jobMemory = "384m";
     @Value("${kubernetes.task-manager-memory:256m}") private String taskMemory = "256m";
 
     public void checkTarget() {
@@ -53,6 +53,8 @@ public class JobService {
                 "flinkVersion", "v1_20", "serviceAccount", serviceAccount,
                 "flinkConfiguration", Map.of("restart-strategy.type", "none",
                         "jobmanager.memory.jvm-metaspace.size", "128m",
+                        "jobmanager.memory.heap.size", "128m",
+                        "jobmanager.memory.off-heap.size", "64m",
                         "jobmanager.memory.jvm-overhead.min", "64m",
                         "taskmanager.memory.jvm-metaspace.size", "128m",
                         "taskmanager.memory.jvm-overhead.min", "64m",

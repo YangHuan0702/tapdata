@@ -61,7 +61,9 @@ class JobServiceTest {
         assertEquals("FlinkDeployment", cr.getKind());
         assertEquals("x", cr.getMetadata().getLabels().get("tapdata-execution"));
         assertEquals("Always", spec.path("imagePullPolicy").asText());
-        assertEquals("512m", spec.at("/jobManager/resource/memory").asText());
+        assertEquals("384m", spec.at("/jobManager/resource/memory").asText());
+        assertEquals("128m", spec.at("/flinkConfiguration/jobmanager.memory.heap.size").asText());
+        assertEquals("64m", spec.at("/flinkConfiguration/jobmanager.memory.off-heap.size").asText());
         assertEquals("256m", spec.at("/taskManager/resource/memory").asText());
         assertEquals("1", spec.at("/flinkConfiguration/taskmanager.numberOfTaskSlots").asText());
         assertEquals(1, spec.at("/job/parallelism").asInt());
