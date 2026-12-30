@@ -7,6 +7,19 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class OperatorDispatcherTest {
     @Test
+    void failsInvalidMemoryBeforePodsExistButAllowsTransientUpgrades() {
+        var status = new ObjectMapper().createObjectNode()
+                .put("lifecycleState", "UPGRADING").put("jobManagerDeploymentStatus", "MISSING");
+        assertFalse(OperatorDispatcher.invalidStartupConfig(status));
+        status.put("error", "temporary API failure");
+        assertFalse(OperatorDispatcher.invalidStartupConfig(status));
+        status.put("error", "{\"message\":\"org.apache.flink.configuration.IllegalConfigurationException: TaskManager memory configuration failed\"}");
+        assertTrue(OperatorDispatcher.invalidStartupConfig(status));
+        status.put("jobManagerDeploymentStatus", "READY");
+        assertFalse(OperatorDispatcher.invalidStartupConfig(status));
+    }
+
+    @Test
     void explainsNestedCertificateMismatch() {
         var failure = new RuntimeException(new CertificateException(
                 "No subject alternative names matching IP address 192.0.2.1 found"));

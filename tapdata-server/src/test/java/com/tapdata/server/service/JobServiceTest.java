@@ -1,6 +1,8 @@
 package com.tapdata.server.service;
 
 import io.fabric8.kubernetes.client.KubernetesClient;
+import org.apache.flink.configuration.Configuration;
+import org.apache.flink.runtime.clusterframework.TaskExecutorProcessUtils;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 import tools.jackson.databind.ObjectMapper;
@@ -11,6 +13,19 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class JobServiceTest {
+    @Test
+    void flinkCanAllocateTaskHeapWithinDefaultProcessLimit() {
+        var spec = configured(mock(KubernetesClient.class)).deployment("tapdata-x", "f", "v", "x").getSpec();
+        var config = new Configuration();
+        ((java.util.Map<?, ?>) spec.get("flinkConfiguration")).forEach((key, value) ->
+                config.setString(key.toString(), value.toString()));
+        var task = new ObjectMapper().valueToTree(spec.get("taskManager"));
+        config.setString("taskmanager.memory.process.size", task.at("/resource/memory").asText());
+        var memory = TaskExecutorProcessUtils.processSpecFromConfig(config);
+        assertEquals(40, memory.getTaskHeapSize().getMebiBytes());
+        assertEquals(256, memory.getTotalProcessMemorySize().getMebiBytes());
+    }
+
     @Test
     void rejectsOfflineContextBeforeAnyApiWrite() throws Exception {
         var client = mock(KubernetesClient.class);

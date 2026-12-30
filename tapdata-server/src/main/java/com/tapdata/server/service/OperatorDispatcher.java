@@ -139,6 +139,16 @@ public class OperatorDispatcher {
         finish(job, "FAILED", Map.of("error", LogSanitizer.clean(String.valueOf(e.getMessage())), "trace", LogSanitizer.clean(trace.toString())));
     }
 
+    static boolean invalidStartupConfig(JsonNode status) {
+        if (!"MISSING".equals(status.path("jobManagerDeploymentStatus").asText(""))
+                || !status.path("jobStatus").path("state").asText("").isBlank()) return false;
+        var error = status.path("error");
+        String cause = error.isObject() ? error.toString() : error.asText("");
+        return cause.contains("org.apache.flink.configuration.IllegalConfigurationException")
+                || cause.contains("TaskManager memory configuration failed")
+                || cause.contains("JobManager memory configuration failed");
+    }
+
     private void reconcile(Job job) {
         var resource = jobs.find(job.operatorName(), job.id());
         if (resource == null) {
@@ -163,10 +173,15 @@ public class OperatorDispatcher {
         JsonNode status = mapper.valueToTree(resource.getStatus());
         progress(job, describe(status));
         String state = status.path("jobStatus").path("state").asText("");
-        String error = status.path("error").asText("");
+        var reported = status.path("error");
+        String error = reported.isObject() ? reported.toString() : reported.asText("");
         if ("FINISHED".equals(state)) {
             logs.capture(job, true);
             finish(job, "SUCCESS", Map.of("jobName", job.operatorName()));
+        } else if (invalidStartupConfig(status)) {
+            progress(job, "Flink 启动配置无效，未创建 JobManager，请查看异常详情");
+            finish(job, "FAILED", Map.of("error", "Flink 启动配置无效，未创建 JobManager",
+                    "trace", LogSanitizer.clean(error), "jobName", job.operatorName()));
         } else if ("FAILED".equals(state) || "CANCELED".equals(state)
                 || "ERROR".equals(status.path("jobManagerDeploymentStatus").asText(""))
                 || "FAILED".equals(status.path("lifecycleState").asText(""))) {
