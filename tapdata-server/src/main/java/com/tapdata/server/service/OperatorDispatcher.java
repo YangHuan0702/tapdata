@@ -5,6 +5,7 @@ import io.fabric8.kubernetes.client.KubernetesClientException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
@@ -22,6 +23,7 @@ public class OperatorDispatcher {
     private final JobService jobs;
     private final FlinkLogCollector logs;
     private final ObjectMapper mapper;
+    @Value("${kubernetes.max-concurrent-jobs:1}") private int maxConcurrentJobs = 1;
     private boolean offline;
     private final Map<String, String> lastStatus = new java.util.HashMap<>();
 
@@ -101,7 +103,9 @@ public class OperatorDispatcher {
                 log.error("无法同步远端任务，将重试 executionId={}", job.id(), e);
             }
         }
-        if (running.size() >= 2) return;
+        long activeJobs = db.sql("SELECT count(*) FROM execution WHERE state IN ('RUNNING','STOPPING')")
+                .query(Long.class).single();
+        if (activeJobs >= Math.max(1, maxConcurrentJobs)) return;
         db.sql("""
                 UPDATE execution SET state='RUNNING', started_at=now(), operator_name='tapdata-'||id
                 WHERE id=(SELECT id FROM execution WHERE state='QUEUED'

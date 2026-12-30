@@ -34,7 +34,7 @@ public class JobService {
     @Value("${kubernetes.service-account}") private String serviceAccount;
 
     @Value("${kubernetes.job-manager-memory:512m}") private String jobMemory = "512m";
-    @Value("${kubernetes.task-manager-memory:768m}") private String taskMemory = "768m";
+    @Value("${kubernetes.task-manager-memory:256m}") private String taskMemory = "256m";
 
     public void checkTarget() {
         URI target = URI.create(master);
@@ -56,7 +56,8 @@ public class JobService {
                         "jobmanager.memory.jvm-overhead.min", "64m",
                         "taskmanager.memory.jvm-metaspace.size", "128m",
                         "taskmanager.memory.jvm-overhead.min", "64m",
-                        "taskmanager.memory.managed.fraction", "0.1"),
+                        "taskmanager.memory.managed.fraction", "0.1",
+                        "taskmanager.numberOfTaskSlots", "1"),
                 "jobManager", Map.of("resource", Map.of("memory", jobMemory, "cpu", 1)),
                 "taskManager", Map.of("resource", Map.of("memory", taskMemory, "cpu", 1), "replicas", 1),
                 "job", job);

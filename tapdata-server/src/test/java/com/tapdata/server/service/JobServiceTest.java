@@ -61,6 +61,10 @@ class JobServiceTest {
         assertEquals("FlinkDeployment", cr.getKind());
         assertEquals("x", cr.getMetadata().getLabels().get("tapdata-execution"));
         assertEquals("Always", spec.path("imagePullPolicy").asText());
+        assertEquals("512m", spec.at("/jobManager/resource/memory").asText());
+        assertEquals("256m", spec.at("/taskManager/resource/memory").asText());
+        assertEquals("1", spec.at("/flinkConfiguration/taskmanager.numberOfTaskSlots").asText());
+        assertEquals(1, spec.at("/job/parallelism").asInt());
         assertFalse(json.contains("secretRef"));
         assertFalse(json.contains("DB_PASSWORD"));
         assertEquals("[\"--flow-id\",\"f\",\"--version-id\",\"v\",\"--execution-id\",\"x\"]",
