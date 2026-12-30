@@ -1,6 +1,6 @@
 import ExecutionLog, { elapsed } from './ExecutionLog';
 import { useEffect, useState } from 'react';
-import { ReactFlow, Background, MarkerType } from '@xyflow/react';
+import { ReactFlow, Background, Controls, MarkerType, Position, useReactFlow } from '@xyflow/react';
 import { request, type VersionView, send, message, statusNames, type Run, type Report } from '../api';
 import { formatDate } from '../model';
 import ManagementTable from './ManagementTable';
@@ -88,6 +88,16 @@ export function Results({ report, onFocus }: { report: Report; onFocus?: (id: st
     </div>
   );
 }
+function FitOnResize() {
+  const { fitView } = useReactFlow();
+  useEffect(() => {
+    const fit = () => void fitView({ padding: 0.18, maxZoom: 1.25 });
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [fitView]);
+  return null;
+}
+
 function ExecutionGraph({ run, report }: { run: Run; report: Report }) {
   const [version, setVersion] = useState<VersionView>();
   const [error, setError] = useState('');
@@ -104,6 +114,10 @@ function ExecutionGraph({ run, report }: { run: Run; report: Report }) {
     return {
       id: n.id,
       position: n.position,
+      initialWidth: 212,
+      initialHeight: 72,
+      sourcePosition: Position.Right,
+      targetPosition: Position.Left,
       style: { width: 212, borderColor: failed ? '#bf3030' : m ? '#199672' : '#abbacc', borderWidth: 2 },
       data: {
         label: (
@@ -133,16 +147,20 @@ function ExecutionGraph({ run, report }: { run: Run; report: Report }) {
   const metric = report.metrics?.[selected];
   return (
     <>
-      <div style={{ height: 245 }}>
+      <div className="run-canvas">
         <ReactFlow
           nodes={nodes}
           edges={edges}
           fitView
+          minZoom={0.05}
+          fitViewOptions={{ padding: 0.18, maxZoom: 1.25 }}
           nodesDraggable={false}
           nodesConnectable={false}
           onNodeClick={(_, n) => setSelected(n.id)}
         >
+          <FitOnResize />
           <Background />
+          <Controls showInteractive={false} />
         </ReactFlow>
       </div>
       {metric && (
@@ -171,6 +189,7 @@ export default function Operations({
   const [error, setError] = useState('');
   const [detailId, select] = useState<string>();
   const detail = runs.find((r) => r.id === detailId);
+  const report: Report = detail?.detail ? JSON.parse(detail.detail) : { metrics: {} };
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
@@ -200,6 +219,14 @@ export default function Operations({
       } else await send('/runs/' + r.id + '/' + action, undefined, 'PUT');
       setAttempt((n) => n + 1);
       refresh();
+    } catch (e) {
+      setError(message(e));
+    }
+  }
+  async function releaseUi(id: string) {
+    try {
+      await send('/runs/' + id + '/release-ui', undefined, 'PUT');
+      setRuns(current => current.map(r => r.id === id ? { ...r, webUiUntil: undefined } : r));
     } catch (e) {
       setError(message(e));
     }
@@ -310,27 +337,36 @@ export default function Operations({
       />
       {detail && (
         <Dialog title={detail.name + ' · v' + detail.revision} onClose={() => select(undefined)}>
-          <Badge status={detail.state} />
-          <p className="modal-description">
-            {formatDate(detail.startedAt)} — {formatDate(detail.finishedAt || '')}
-          </p>
-          <ExecutionLog key={detail.id} run={detail} />
-          {detail.detail && (
-            <>
-              <ExecutionGraph run={detail} report={JSON.parse(detail.detail)} />
-              <Results
-                report={JSON.parse(detail.detail)}
-                onFocus={
-                  onFocus
-                    ? (id) => {
-                        select(undefined);
-                        onFocus(id);
-                      }
-                    : undefined
-                }
-              />
-            </>
-          )}
+          <div className="run-meta">
+            <Badge status={detail.state} />
+            <span>{formatDate(detail.startedAt)} — {detail.finishedAt ? formatDate(detail.finishedAt) : '尚未结束'}</span>
+            {detail.webUiUntil && (
+              <span className="run-retention">
+                Flink Web UI 最晚保留至 {new Date(detail.webUiUntil).toLocaleTimeString('zh-CN', {hour12:false})}
+                <button className="button" onClick={() => releaseUi(detail.id)}>提前释放</button>
+              </span>
+            )}
+          </div>
+          {error && <p role="alert">{error}</p>}
+          <div className="run-layout">
+            <div className="run-overview">
+              <section className="run-graph">
+                <h3>执行流程图</h3>
+                <ExecutionGraph key={detail.id} run={detail} report={report} />
+              </section>
+              <section className="run-metrics">
+                <h3>节点执行明细</h3>
+                {!Object.keys(report.metrics || {}).length && <p>暂无节点执行指标</p>}
+                <Results report={{ ...report, error: undefined, trace: undefined }}
+                  onFocus={onFocus ? id => { select(undefined); onFocus(id); } : undefined} />
+              </section>
+            </div>
+            <aside className="run-logs">
+              {report.error && <Results report={{ ...report, metrics: {}, before: undefined, after: undefined }}
+                onFocus={onFocus ? id => { select(undefined); onFocus(id); } : undefined} />}
+              <ExecutionLog key={detail.id} run={detail} />
+            </aside>
+          </div>
         </Dialog>
       )}
     </>

@@ -30,3 +30,4 @@ kubernetes:
   max-concurrent-jobs: ${KUBERNETES_MAX_CONCURRENT_JOBS:1}
   job-manager-memory: ${KUBERNETES_JOB_MANAGER_MEMORY:384m}
   task-manager-memory: ${KUBERNETES_TASK_MANAGER_MEMORY:256m}
+  web-ui-retention-minutes: ${KUBERNETES_WEB_UI_RETENTION_MINUTES:5}

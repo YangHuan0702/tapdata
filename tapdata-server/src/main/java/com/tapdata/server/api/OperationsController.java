@@ -96,6 +96,7 @@ public class OperationsController {
         return db.sql("""
             SELECT e.id, e.flow_id AS "flowId", e.version_id AS "versionId", v.revision, f.name,
                 e.state, e.started_at AS "startedAt", e.finished_at AS "finishedAt", e.detail::text AS detail, e.acknowledged,
+                CASE WHEN e.web_ui_until > now() THEN e.web_ui_until END AS "webUiUntil",
                 (SELECT message FROM execution_event WHERE execution_id=e.id ORDER BY id DESC LIMIT 1) AS progress
             FROM execution e JOIN flow f ON f.id=e.flow_id JOIN flow_version v ON v.id=e.version_id
             WHERE (?='' OR e.flow_id=?) AND (NOT ? OR (e.state='FAILED' AND NOT e.acknowledged))
@@ -117,6 +118,12 @@ public class OperationsController {
                 SELECT pod_name AS "pod", component, restart, content, updated_at AS "updatedAt"
                 FROM execution_pod_log WHERE execution_id=? ORDER BY updated_at DESC LIMIT 8
                 """).param(id).query().listOfRows();
+    }
+
+    @PutMapping("/runs/{id}/release-ui")
+    void releaseUi(@PathVariable String id) {
+        db.sql("UPDATE execution SET web_ui_until=NULL WHERE id=? AND state='SUCCESS' AND web_ui_until IS NOT NULL")
+                .param(id).update();
     }
 
     @PutMapping("/runs/{id}/ack")

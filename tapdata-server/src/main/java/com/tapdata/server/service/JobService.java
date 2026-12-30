@@ -36,6 +36,12 @@ public class JobService {
     @Value("${kubernetes.job-manager-memory:384m}") private String jobMemory = "384m";
     @Value("${kubernetes.task-manager-memory:256m}") private String taskMemory = "256m";
 
+    @Value("${kubernetes.web-ui-retention-minutes:5}") private int retentionMinutes = 5;
+
+    int retentionMinutes() {
+        return Math.max(0, retentionMinutes);
+    }
+
     public void checkTarget() {
         URI target = URI.create(master);
         URI configured = URI.create(client.getMasterUrl().toString());
@@ -52,6 +58,8 @@ public class JobService {
         Map<String, Object> spec = Map.of("image", image, "imagePullPolicy", "Always",
                 "flinkVersion", "v1_20", "serviceAccount", serviceAccount,
                 "flinkConfiguration", Map.ofEntries(
+                        // Allow the dispatcher to collect final logs and expire the REST UI first.
+                        Map.entry("kubernetes.operator.jm-deployment.shutdown-ttl", (retentionMinutes() + 1L) + " min"),
                         Map.entry("restart-strategy.type", "none"),
                         Map.entry("jobmanager.memory.jvm-metaspace.size", "128m"),
                         Map.entry("jobmanager.memory.heap.size", "128m"),

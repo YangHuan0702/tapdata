@@ -92,7 +92,9 @@ public class OperatorDispatcher {
             """).update();
         var running = db.sql("""
                 SELECT id,flow_id,version_id,state,operator_name FROM execution
-                WHERE operator_name IS NOT NULL ORDER BY started_at
+                WHERE operator_name IS NOT NULL
+                  AND (state <> 'SUCCESS' OR web_ui_until IS NULL OR web_ui_until <= now())
+                ORDER BY started_at
                 """).query(Job.class).list();
         lastStatus.keySet().removeIf(id -> running.stream().noneMatch(job -> job.id().equals(id)));
         for (Job job : running) {
@@ -154,7 +156,7 @@ public class OperatorDispatcher {
         if (resource == null) {
             if (job.state().equals("RUNNING")) progress(job, "未查到 FlinkDeployment，等待再次确认");
             db.sql("""
-                    UPDATE execution SET operator_name=NULL,
+                    UPDATE execution SET operator_name=NULL, web_ui_until=NULL,
                     state=CASE state WHEN 'STOPPING' THEN 'STOPPED' WHEN 'RUNNING' THEN 'FAILED' ELSE state END,
                     finished_at=coalesce(finished_at,now()),
                     detail=CASE WHEN state='RUNNING' THEN coalesce(detail,'{}') ||
@@ -195,9 +197,17 @@ public class OperatorDispatcher {
 
     private void finish(Job job, String state, Map<String, String> report) {
         log.info("执行结束 executionId={} state={}", job.id(), state);
+        int minutes = "SUCCESS".equals(state) ? jobs.retentionMinutes() : 0;
+        // Retain only the latest successful deployment on this small cluster.
         db.sql("""
-                UPDATE execution SET state=?, finished_at=now(), detail=?::jsonb || coalesce(detail,'{}')
-                WHERE id=? AND state='RUNNING'
-                """).params(state, mapper.writeValueAsString(report), job.id()).update();
+                WITH completed AS (
+                    UPDATE execution SET state=?, finished_at=now(), detail=?::jsonb || coalesce(detail,'{}'),
+                        web_ui_until=CASE WHEN ? > 0 THEN now()+make_interval(mins => ?) END
+                    WHERE id=? AND state='RUNNING' RETURNING id, state
+                )
+                UPDATE execution SET web_ui_until=NULL
+                WHERE web_ui_until IS NOT NULL AND state='SUCCESS'
+                  AND EXISTS (SELECT 1 FROM completed c WHERE c.state='SUCCESS' AND c.id<>execution.id)
+                """).params(state, mapper.writeValueAsString(report), minutes, minutes, job.id()).update();
     }
 }

@@ -668,3 +668,69 @@ details summary {
     grid-column: span 2;
   }
 }
+
+/* Execution details */
+.modal:has(.run-layout) {
+  width: min(96vw, 1800px);
+  height: 92dvh;
+  max-height: calc(100dvh - 50px);
+  display: flex;
+  flex-direction: column;
+  padding: 20px 24px 24px;
+}
+.modal:has(.run-layout) .modal-heading { margin-bottom: 8px }
+.modal:has(.run-layout) h2 { margin: 0; font-size: 19px; overflow-wrap: anywhere }
+.run-meta, .run-retention { display:flex; align-items:center; flex-wrap:wrap; gap:10px; color:#53667f; font-size:12px }
+.run-meta { margin-bottom:16px }
+.run-retention { margin-left:auto }
+.run-retention button { height:27px; color:#20467e }
+.run-layout {
+  flex:1;
+  display:grid;
+  grid-template-columns:minmax(0, 1.35fr) minmax(0, 1fr);
+  min-height:0;
+  gap:18px;
+}
+.run-overview, .run-logs, .run-graph, .run-metrics, .run-events {
+  min-height:0;
+  min-width:0;
+  display:flex;
+  flex-direction:column;
+}
+.run-overview { display:grid; grid-template-rows:minmax(0, 3fr) minmax(0, 2fr); gap:16px }
+.run-graph, .run-metrics, .run-events, .run-logs .flink-logs {
+  border:1px solid #dce4ef;
+  border-radius:10px;
+  background:white;
+  overflow:hidden;
+}
+.run-layout h3, .run-logs strong { font-size:14px; font-weight:600; color:#233b5c }
+.run-layout h3 { padding:13px 16px; border-bottom:1px solid #e5ebf4 }
+.run-canvas { flex:1; min-height:0; background:#f8fafd }
+.run-graph > p, .run-metrics > p { padding:12px 16px; color:#526784; overflow-wrap:anywhere }
+.run-canvas .react-flow__node-default { border-radius:8px; padding:14px; overflow-wrap:anywhere }
+.run-canvas .react-flow__node-default p { margin-top:6px; color:#48617c }
+.run-metrics .results table { margin:0; font-variant-numeric:tabular-nums }
+.run-metrics .results th { position:sticky; top:0; z-index:1 }
+.run-metrics .results :is(th,td) { padding:10px; font-size:12px }
+.run-metrics .results tr:hover { background:#f4f8ff }
+.run-logs > .results { max-height:34%; flex-shrink:0; margin-bottom:12px; overflow-wrap:anywhere }
+.run-logs .execution-log {
+  display:grid; grid-template-rows:minmax(0,1fr) minmax(0,1fr); gap:16px;
+  min-height:0; flex:1; padding:0; margin:0; background:none; border:0;
+}
+.run-events, .run-logs .flink-logs { margin:0; padding:15px; overflow:auto }
+.run-events ol { max-height:none; min-height:80px }
+.run-events li { padding:9px 0 }
+.run-logs .error-trace pre { font-size:12px; line-height:1.65; max-height:42vh }
+.run-logs .error-trace summary { font-size:12px; line-height:1.6 }
+@media(max-width:900px), (max-height:560px) {
+  .modal:has(.run-layout) { padding:15px; max-height:94dvh; display:block }
+  .run-layout { grid-template-columns:minmax(0,1fr) }
+  .run-overview { grid-template-rows:340px auto }
+  .run-metrics .results { max-height:280px }
+  .run-logs .execution-log { grid-template-rows:auto auto }
+  .run-events ol { max-height:320px }
+  .run-logs > .results, .run-logs .flink-logs { max-height:480px }
+  .run-retention { margin-left:0 }
+}

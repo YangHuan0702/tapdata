@@ -27,6 +27,16 @@ class JobServiceTest {
     }
 
     @Test
+    void operatorKeepsJobManagerUntilAfterBackendDeadline() {
+        var jobs = configured(mock(KubernetesClient.class));
+        assertEquals(5, jobs.retentionMinutes());
+        var spec = new ObjectMapper().valueToTree(jobs.deployment("tapdata-x", "f", "v", "x").getSpec());
+        assertEquals("6 min", spec.at("/flinkConfiguration/kubernetes.operator.jm-deployment.shutdown-ttl").asText());
+        ReflectionTestUtils.setField(jobs, "retentionMinutes", -1);
+        assertEquals(0, jobs.retentionMinutes());
+    }
+
+    @Test
     void rejectsOfflineContextBeforeAnyApiWrite() throws Exception {
         var client = mock(KubernetesClient.class);
         when(client.getMasterUrl()).thenReturn(URI.create("https://127.0.0.1:1").toURL());

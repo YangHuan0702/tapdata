@@ -19,7 +19,7 @@ export default function Dialog({
     const dialog = ref.current;
     const getItems = () =>
       dialog?.querySelectorAll<HTMLElement>(
-        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)',
+        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, a[href]',
       );
     if (!dialog?.contains(document.activeElement)) getItems()?.[0]?.focus();
     const keydown = (event: KeyboardEvent) => {

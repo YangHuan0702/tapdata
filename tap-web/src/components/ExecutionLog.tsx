@@ -83,24 +83,26 @@ export default function ExecutionLog({ run }: { run: Run }) {
 
   return (
     <section className="execution-log">
-      <header>
-        <strong>执行日志</strong>
-        <span>{run.finishedAt ? '最近 200 条' :
-          events.length ? '距上次进展 ' + elapsed(events[0].loggedAt, now) : '已等待 ' + elapsed(run.startedAt, now)}</span>
-      </header>
-      <small>执行 ID　{run.id}</small>
-      {failed && <p role="alert">日志刷新失败，当前记录可能不完整</p>}
-      {!events.length && !failed && <p>{run.progress || (run.finishedAt ? '无历史事件' : '等待调度器回报进度')}</p>}
-      <ol>
-        {events.map(event => (
-          <li key={event.id}>
-            <time dateTime={event.loggedAt} title={new Date(event.loggedAt).toLocaleString()}>
-              {new Date(event.loggedAt).toLocaleTimeString('zh-CN', { hour12: false })}
-            </time>
-            <span>{event.message}</span>
-          </li>
-        ))}
-      </ol>
+      <div className="run-events">
+        <header>
+          <strong>执行日志</strong>
+          <span>{run.finishedAt ? '最近 200 条' :
+            events.length ? '距上次进展 ' + elapsed(events[0].loggedAt, now) : '已等待 ' + elapsed(run.startedAt, now)}</span>
+        </header>
+        <small>执行 ID　{run.id}</small>
+        {failed && <p role="alert">日志刷新失败，当前记录可能不完整</p>}
+        {!events.length && !failed && <p>{run.progress || (run.finishedAt ? '无历史事件' : '等待调度器回报进度')}</p>}
+        <ol>
+          {events.map(event => (
+            <li key={event.id}>
+              <time dateTime={event.loggedAt} title={new Date(event.loggedAt).toLocaleString()}>
+                {new Date(event.loggedAt).toLocaleTimeString('zh-CN', { hour12: false })}
+              </time>
+              <span>{event.message}</span>
+            </li>
+          ))}
+        </ol>
+      </div>
       <FlinkLogs run={run} />
     </section>
   );
