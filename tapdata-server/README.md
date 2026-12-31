@@ -1,19 +1,10 @@
 # tapdata-server
 
-TapFlow 后端基础工程，使用 Java 21、Spring Boot、MyBatis-Plus、Gradle 和 PostgreSQL。提供流程草稿、版本、连接管理及批处理执行 API。流程图以 JSONB 保存，发布、调度、执行及告警状态保存在 PostgreSQL。
+TapFlow 的 Spring Boot 后端负责流程版本、连接管理、预览校验、Flink 作业调度和监控。流程图以 JSONB 存储在 PostgreSQL 中，表结构由 Flyway 管理。
 
 ## 启动
 
-当前开发环境已准备好 PostgreSQL 数据库和应用账号。默认连接为 `localhost:5432/tapdata`，账号密码为 `tapdata/tapdata`，仅供本地开发使用。其他环境可通过 `DB_URL`、`DB_USERNAME`、`DB_PASSWORD` 覆盖配置。在本目录运行：
-
-```bash
-mkdir -p /tmp/tapflow-data
-SERVER_PORT=18080 gradle bootRun
-```
-
-需要支持 Spring Boot 4 的 Gradle 版本（Gradle 8.14 或更新的 9.x），以及本机 Java 21。
-
-已在当前 Docker PostgreSQL 容器 `aoker-postgres` 中创建独立的 `tapdata` 数据库和同名应用账号，默认连接配置可直接使用。Flyway 会在应用首次启动时创建数据表。也可以通过 `SERVER_PORT` 设置 HTTP 端口，默认为 `8080`。当前工作区的 8080 端口由其他服务占用，联调时请使用 `SERVER_PORT=18080`。
+按[项目快速启动](../README.md#快速启动)配置 PostgreSQL、kubeconfig 和 Kubernetes API 地址。开发联调使用 `SERVER_PORT=18080`。服务端默认配置见 [application.yml](src/main/resources/application.yml)。
 
 ## API
 
@@ -41,35 +32,40 @@ SERVER_PORT=18080 gradle bootRun
 
 版本创建可选请求体 `{"createdBy":"operator"}`。返回的 `specHash` 是该版本流程图 JSON 的 SHA-256。
 
-数据连接通过 `GET /api/v1/connections` 查询，通过 `POST /api/v1/connections` 独立创建。配置字段包括 name、kind、host、port、database、username 和 password。测试阶段可以直接填写密码，接口查询连接列表时不会返回密码。旧的 credentialRef 字段仍可作为环境变量回退。kind 支持 mysql、postgres、warehouse（ClickHouse）和 kafka。流程节点在 graphDefinition 中通过 data.connectionId 引用连接。
+数据连接通过 `GET /api/v1/connections` 查询，通过 `POST /api/v1/connections` 独立创建。配置字段包括 name、kind、host、port、database、username 和 password。测试阶段可以直接填写密码，接口查询连接列表时不会返回密码。旧的 credentialRef 字段仍可作为环境变量回退。通过 `GET /api/v1/connections/plugins` 获取已加载的连接器标识、地址类型和实时能力。流程节点在 graphDefinition 中通过 data.connectionId 引用连接。
 
 文件连接也使用 connections 接口。kind 为 s3 时提交 bucket 和 region，为 local 时提交 rootDirectory（服务端绝对路径）。文件节点用 data.filePath 指定对象键或根目录内的相对路径，data.fileFormat 支持 CSV、JSONL、Parquet。
 
 
-## 执行环境
+## 从草稿到运行
 
-Java 执行引擎在 Spring Boot 进程内运行。数据库连接使用 JDBC，CSV、JSONL 和本地文件使用 Java 标准库。连接密码直接使用界面填写的值。旧连接如果仍使用 credentialRef，会从同名环境变量读取。
+下表中的路径均相对于 `/api/v1`。对流程的操作使用流程 ID，对执行记录的操作使用执行 ID。
 
+| 方法与路径 | 行为 |
+| --- | --- |
+| `GET /flows/summary` | 获取流程列表、发布资源和最近运行状态 |
+| `GET /flows/{id}/history` | 查询版本摘要 |
+| `POST /flows/{id}/snapshot` | 更新草稿并创建快照，可用 `expectedUpdatedAt` 检查冲突 |
+| `POST /inspect/preview?focus=节点ID` | 后端读取上游，返回最多 50 行样本 |
+| `POST /inspect/validate` | 后端校验流程与目标配置 |
+| `GET /resource-defaults` | 查询默认作业资源和超时配置 |
+| `POST /flows/{id}/publish?version=版本ID&minutes=0&start=true` | 发布指定版本并立即入队。手动批任务使用 0，正数表示定时间隔。实时任务另传 `streaming=true`，间隔必须为 0 |
+| `POST /flows/{id}/run` | 运行当前发布版本。可传 `retry=执行ID` 重试原版本及资源配置 |
+| `PUT /flows/{id}/pause?value=true` | 暂停后续调度 |
+| `PUT /runs/{id}/stop` | 取消排队或请求停止当前作业 |
 
-数据源和目标使用对应连接的权限。自定义查询使用单条 SELECT，数据库源建议采用只读账号。Kafka 支持无认证或 SASL_SSL PLAIN，消息值采用 JSON 对象。运行环境需限制工作台访问范围，当前接口沿用项目的单工作区模式。
+`POST /flows/{id}/submit` 与 `/run` 共用入队逻辑。调度器按并发限制为每次执行创建独立的 FlinkDeployment。运行包根据 `--flow-id`、`--version-id` 和 `--execution-id` 读取 `flow_version.graph_definition`。业务连接在运行时解析，旧连接的 `credentialRef` 需要在相应进程环境中可用。
 
-## 任务语义
+## 运行与告警接口
 
-- GET /api/v1/flows/summary 读取列表，GET /api/v1/flows/{id}/history 返回版本摘要。PUT 草稿和 POST /api/v1/flows/{id}/snapshot 可携带 expectedUpdatedAt 检测冲突，快照保存同时更新草稿。恢复指定版本时服务端先创建备份。
-- POST /api/v1/inspect/preview?focus=节点ID 读取上游并返回最多 50 行样本，validate 校验整图。每次预览或校验最多运行 45 秒。字段表达式采用 SQLite 标量表达式，文本常量用单引号，列名用双引号。CSV 字段默认是字符串，可用 CAST(amount AS REAL) 转换。
-- POST /api/v1/flows/{id}/publish?version=版本ID&minutes=0&start=true 校验快照并发布。0 表示手动，其他值表示固定分钟间隔。start=true 同事务入队。PUT /api/v1/flows/{id}/pause?value=true 暂停后续调度。GET /api/v1/runs 查询最近 250 次执行，alerts=true 查询待确认失败。执行中可请求停止，失败可手动重试。
-- 单次任务上限 10 分钟，单个输入文件最多 64 MiB，单节点最多 10 万行。单进程服务最多并行两条流程，同一流程串行。运行时读取发布版本与当前连接配置。关系库增量字段要求唯一、递增、非空整数，每次取一个批次，仅成功后推进该版本的游标。新版本从头读取。其余来源全量读取，Kafka 每次从最早可用消息开始，适合有界数据。多上游按节点 ID 顺序合并。
-- 数据库和 Kafka 追加写入。文件目标以覆盖方式输出，空结果保留原文件并报告失败。增量模式使用追加目标。写入事务范围限于单个支持事务的数据库目标。停止或重试前请核对已写入的目标，跨目标、分批写入和外部消息可能产生部分结果或重复记录。
-- Java 执行引擎支持 PostgreSQL、MySQL、ClickHouse、Kafka、S3、local 文件、CSV、JSONL 和 Parquet。
+| 方法与路径 | 用途 |
+| --- | --- |
+| `GET /monitor` | 查询运行、排队、近 24 小时结果和告警统计 |
+| `GET /runs?flow=流程ID` | 查询最近 250 次执行，可改用 `executionId` 定位单次执行 |
+| `GET /runs/{id}/events` | 查询执行事件 |
+| `GET /runs/{id}/pod-logs` | 查询已采集的容器日志 |
+| `GET /runs/{id}/samples` | 查询最近 120 个指标样本，按时间倒序排列 |
+| `GET /alerts?status=pending` | 查询待处理告警，另支持 `ack` 和 `resolved` |
+| `PUT /alerts/{id}/ack` | 使用告警 ID 确认告警 |
 
-## Flink 作业提交
-
-`POST /api/v1/flows/{flowId}/submit` 会创建或替换对应的 `FlinkDeployment`。服务端将 `flowId` 作为 `--flow-id` 参数传入 `tapdata-run` 基础 JAR。`tapdata-run` 启动后从 PostgreSQL 的 `flow.graph_definition` 读取流程图，按拓扑顺序构建 `StreamExecutionEnvironment`，最后调用 `execute`。
-
-Flink 作业镜像和 JAR 路径可通过以下配置覆盖：
-
-```yaml
-KUBERNETES_IMAGE=tapdata-run:latest
-KUBERNETES_JAR_URI=local:///opt/flink/usrlib/tapdata-run-0.1.0.jar
-KUBERNETES_NAMESPACE=halosky
-```
+构建运行镜像、接入插件、配置检查点和 Webhook 见[运行手册](STREAMING.md)。
