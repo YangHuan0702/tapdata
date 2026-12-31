@@ -13,6 +13,13 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class JobServiceTest {
+    @Test void streamingModePinsResourcesAndRecovery() {
+        var jobs = configured(mock(KubernetesClient.class));
+        var spec = new ObjectMapper().valueToTree(jobs.deployment("tapdata-x", "f", "v", "x",true,"320m").getSpec());
+        assertEquals("STREAMING",spec.at("/job/args/7").asText());
+        assertEquals("fixed-delay",spec.at("/flinkConfiguration/restart-strategy.type").asText());
+        assertEquals("320m",spec.at("/taskManager/resource/memory").asText());
+    }
     @Test
     void flinkCanAllocateTaskHeapWithinDefaultProcessLimit() {
         var spec = configured(mock(KubernetesClient.class)).deployment("tapdata-x", "f", "v", "x").getSpec();

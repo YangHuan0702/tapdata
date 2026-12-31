@@ -1,7 +1,7 @@
 import ExecutionLog, { elapsed } from './ExecutionLog';
 import { useEffect, useState } from 'react';
 import { ReactFlow, Background, Controls, MarkerType, Position, useReactFlow } from '@xyflow/react';
-import { request, type VersionView, send, message, statusNames, type Run, type Report } from '../api';
+import { API_BASE, request, type VersionView, send, message, statusNames, type Run, type Report } from '../api';
 import { formatDate } from '../model';
 import ManagementTable from './ManagementTable';
 import Dialog from './Dialog';
@@ -298,7 +298,7 @@ export default function Operations({
             title: '流程 / 版本',
             render: (r) => (
               <a href={'#edit/' + r.flowId}>
-                {r.name} · v{r.revision}
+                {r.name} · v{r.revision} · {r.streaming ? '实时' : '批量'}
               </a>
             ),
           },
@@ -339,6 +339,10 @@ export default function Operations({
         <Dialog title={detail.name + ' · v' + detail.revision} onClose={() => select(undefined)}>
           <div className="run-meta">
             <Badge status={detail.state} />
+            <span>{detail.streaming ? '实时同步' : '批量同步'} · {detail.taskMemory ?? 256} MiB</span>
+            {detail.state === 'RUNNING' && detail.phase && <span>Flink · {detail.phase}</span>}
+            {(detail.phase === 'RUNNING' && detail.state === 'RUNNING' || detail.webUiUntil) &&
+              <a href={API_BASE + '/runs/' + detail.id + '/flink/'} target="_blank" rel="noreferrer">打开 Flink Web UI ↗</a>}
             <span>{formatDate(detail.startedAt)} — {detail.finishedAt ? formatDate(detail.finishedAt) : '尚未结束'}</span>
             {detail.webUiUntil && (
               <span className="run-retention">

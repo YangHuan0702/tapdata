@@ -42,6 +42,8 @@ public class JobService {
         return Math.max(0, retentionMinutes);
     }
 
+    @Value("${kubernetes.checkpoint-dir:}") private String checkpointDir = "";
+
     public void checkTarget() {
         URI target = URI.create(master);
         URI configured = URI.create(client.getMasterUrl().toString());
@@ -52,8 +54,15 @@ public class JobService {
     }
 
     FlinkDeployment deployment(String name, String flow, String version, String execution) {
+        return deployment(name, flow, version, execution, false, taskMemory);
+    }
+
+    FlinkDeployment deployment(String name, String flow, String version, String execution,
+                               boolean streaming, String memory) {
+        var args = new java.util.ArrayList<>(List.of("--flow-id", flow, "--version-id", version, "--execution-id", execution));
+        if (streaming) args.addAll(List.of("--mode","STREAMING"));
         var job = Map.of("jarURI", jarUri, "entryClass", entryClass,
-                "args", List.of("--flow-id", flow, "--version-id", version, "--execution-id", execution),
+                "args", args,
                 "parallelism", 1, "upgradeMode", "stateless");
         Map<String, Object> spec = Map.of("image", image, "imagePullPolicy", "Always",
                 "flinkVersion", "v1_20", "serviceAccount", serviceAccount,
@@ -74,8 +83,21 @@ public class JobService {
                         Map.entry("taskmanager.memory.managed.size", "8m"),
                         Map.entry("taskmanager.numberOfTaskSlots", "1")),
                 "jobManager", Map.of("resource", Map.of("memory", jobMemory, "cpu", 1)),
-                "taskManager", Map.of("resource", Map.of("memory", taskMemory, "cpu", 1), "replicas", 1),
+                "taskManager", Map.of("resource", Map.of("memory", memory, "cpu", 1), "replicas", 1),
                 "job", job);
+        if (streaming) {
+            var config = new java.util.HashMap<String,String>();
+            ((Map<?,?>)spec.get("flinkConfiguration")).forEach((k,v) -> config.put(k.toString(),v.toString()));
+            config.put("restart-strategy.type","fixed-delay");
+            config.put("restart-strategy.fixed-delay.attempts","3");
+            config.put("restart-strategy.fixed-delay.delay","10 s");
+            if (!checkpointDir.isBlank()) {
+                config.put("state.checkpoints.dir", checkpointDir + "/" + execution);
+                config.put("execution.checkpointing.storage","filesystem");
+            }
+            spec = new java.util.HashMap<>(spec);
+            spec.put("flinkConfiguration",config);
+        }
         var resource = new FlinkDeployment();
         resource.setMetadata(new ObjectMetaBuilder().withName(name).withNamespace(namespace)
                 .addToLabels("tapdata-execution", execution).build());
@@ -84,8 +106,12 @@ public class JobService {
     }
 
     public void submit(String name, String flow, String version, String execution) {
+        submit(name, flow, version, execution, false, 256);
+    }
+
+    public void submit(String name, String flow, String version, String execution, boolean streaming, int memory) {
         checkTarget();
-        var resource = deployment(name, flow, version, execution);
+        var resource = deployment(name, flow, version, execution, streaming, memory == 256 ? taskMemory : memory + "m");
         // Distinguish local encoding errors from uncertain transport failures before create().
         try {
             client.getKubernetesSerialization().asJson(resource);

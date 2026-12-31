@@ -36,7 +36,18 @@ public class OperationsController {
     @PostMapping("/flows/{id}/publish")
     @Transactional
     JsonNode publish(@PathVariable String id, @RequestParam String version, @RequestParam int minutes,
-                     @RequestParam(defaultValue="false") boolean start) {
+                     @RequestParam(defaultValue="false") boolean start,
+                     @RequestParam(defaultValue="false") boolean streaming,
+                     @RequestParam(defaultValue="256") int taskMemory) {
+        if (!Set.of(256,320,384).contains(taskMemory) || streaming && minutes != 0)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "资源配置或定时间隔无效");
+        if (streaming) {
+            try {
+                com.tapdata.engine.StreamPolicy.validate(flows.getVersion(id,version).graphDefinition());
+            } catch (IllegalArgumentException e) {
+                return new tools.jackson.databind.ObjectMapper().createObjectNode().put("error", e.getMessage());
+            }
+        }
         if (minutes < 0 || minutes > 525600) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         if (start || minutes > 0) requireCluster();
         var check = worker.call(UUID.randomUUID().toString(), Map.of("action", "plan",
@@ -47,11 +58,11 @@ public class OperationsController {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "流程已归档或删除");
             }
             db.sql("""
-                INSERT INTO deployment(flow_id,version_id,interval_minutes,next_run)
-                VALUES (?,?,?,now()+make_interval(mins=>?))
+                INSERT INTO deployment(flow_id,version_id,interval_minutes,next_run,streaming,task_memory)
+                VALUES (?,?,?,now()+make_interval(mins=>?),?,?)
                 ON CONFLICT(flow_id) DO UPDATE SET version_id=excluded.version_id,
-                  interval_minutes=excluded.interval_minutes,next_run=excluded.next_run,paused=false
-                """).params(id,version,minutes,minutes).update();
+                  interval_minutes=excluded.interval_minutes,next_run=excluded.next_run,paused=false, streaming=excluded.streaming, task_memory=excluded.task_memory
+                """).params(id,version,minutes,minutes,streaming,taskMemory).update();
             if (start) run(id, "");
         }
         return check;
@@ -79,8 +90,10 @@ public class OperationsController {
         String execution = UUID.randomUUID().toString();
         db.sql("SELECT id FROM flow WHERE id=? FOR UPDATE").param(id).query(String.class).optional();
         int count = db.sql("""
-            INSERT INTO execution(id,flow_id,version_id,state)
-            SELECT ?,d.flow_id,CASE WHEN ?='' THEN d.version_id ELSE e.version_id END,'QUEUED'
+            INSERT INTO execution(id,flow_id,version_id,state,streaming,task_memory)
+            SELECT ?,d.flow_id,CASE WHEN ?='' THEN d.version_id ELSE e.version_id END,'QUEUED',
+              CASE WHEN e.id IS NULL THEN d.streaming ELSE e.streaming END,
+              CASE WHEN e.id IS NULL THEN d.task_memory ELSE e.task_memory END
             FROM deployment d JOIN flow f ON f.id=d.flow_id
             LEFT JOIN execution e ON e.id=? AND e.flow_id=d.flow_id AND e.state IN ('FAILED','STOPPED')
             WHERE d.flow_id=? AND NOT f.archived AND NOT d.paused AND (?='' OR e.id IS NOT NULL)
@@ -95,7 +108,7 @@ public class OperationsController {
                                   @RequestParam(defaultValue="false") boolean alerts) {
         return db.sql("""
             SELECT e.id, e.flow_id AS "flowId", e.version_id AS "versionId", v.revision, f.name,
-                e.state, e.started_at AS "startedAt", e.finished_at AS "finishedAt", e.detail::text AS detail, e.acknowledged,
+                e.state, e.streaming, e.phase, e.task_memory AS "taskMemory", e.started_at AS "startedAt", e.finished_at AS "finishedAt", e.detail::text AS detail, e.acknowledged,
                 CASE WHEN e.web_ui_until > now() THEN e.web_ui_until END AS "webUiUntil",
                 (SELECT message FROM execution_event WHERE execution_id=e.id ORDER BY id DESC LIMIT 1) AS progress
             FROM execution e JOIN flow f ON f.id=e.flow_id JOIN flow_version v ON v.id=e.version_id

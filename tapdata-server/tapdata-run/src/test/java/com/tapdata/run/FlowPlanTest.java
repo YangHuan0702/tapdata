@@ -9,6 +9,19 @@ import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.*;
 
 class FlowPlanTest {
+    @Test void jdbcPipelineUsesBoundedCursorSource() throws Exception {
+        var graph = new ObjectMapper().readTree("""
+            {"nodes":[{"id":"in","data":{"category":"数据源","kind":"mysql"}},
+                      {"id":"out","data":{"category":"数据目标","kind":"postgres"}}],
+             "edges":[{"source":"in","target":"out"}]}
+            """);
+        try (var env = StreamExecutionEnvironment.getExecutionEnvironment()) {
+            var plan = FlowPlanner.plan("f",graph);
+            assertTrue(com.tapdata.run.operator.JdbcBatchSource.supports(plan));
+            TapdataRunApplication.build(env,new RunOptions("f","v","x"),plan);
+            assertTrue(env.getStreamGraph().getJobGraph().getNumberOfVertices()>0);
+        }
+    }
     @Test
     void buildsFlinkGraphWithFanInAndDisabledNode() throws Exception {
         var graph = new ObjectMapper().readTree("""

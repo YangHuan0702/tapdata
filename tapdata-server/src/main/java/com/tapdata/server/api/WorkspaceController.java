@@ -26,7 +26,7 @@ public class WorkspaceController {
     List<Map<String,Object>> summary() {
         return db.sql("""
             SELECT f.id, f.name, f.description, f.archived, f.updated_at AS "updatedAt", f.created_at AS "createdAt",
-                coalesce(d.interval_minutes,0) AS minutes, v.revision, e.started_at AS "lastRun",
+                coalesce(d.interval_minutes,0) AS minutes, d.streaming, d.task_memory AS "taskMemory", v.revision, e.started_at AS "lastRun",
                 CASE WHEN d.paused THEN 'PAUSED' WHEN d.flow_id IS NULL THEN 'DRAFT'
                      ELSE coalesce(e.state,'PUBLISHED') END AS status,
                 (SELECT jsonb_agg(jsonb_build_object('kind',n->'data'->>'kind','category',n->'data'->>'category',

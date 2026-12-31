@@ -24,6 +24,8 @@ public class OperatorDispatcher {
     private final FlinkLogCollector logs;
     private final ObjectMapper mapper;
     @Value("${kubernetes.max-concurrent-jobs:1}") private int maxConcurrentJobs = 1;
+    @Value("${kubernetes.max-streams:1}") private int maxStreams = 1;
+    @Value("${kubernetes.startup-timeout-seconds:300}") private int startupTimeout = 300;
     private boolean offline;
     private final Map<String, String> lastStatus = new java.util.HashMap<>();
 
@@ -39,6 +41,16 @@ public class OperatorDispatcher {
         } catch (RuntimeException failure) {
             log.warn("进度记录失败 executionId={}", job.id(), failure);
         }
+    }
+
+    static String phase(JsonNode status) {
+        String state = status.path("jobStatus").path("state").asText("");
+        if (!state.isBlank()) return state;
+        return switch (status.path("jobManagerDeploymentStatus").asText("")) {
+            case "READY","DEPLOYED_NOT_READY" -> "INITIALIZING";
+            case "DEPLOYING" -> "SCHEDULING";
+            default -> "DEPLOYING";
+        };
     }
 
     static String describe(JsonNode status) {
@@ -69,7 +81,7 @@ public class OperatorDispatcher {
                 ? "HTTP " + api.getCode() : cause.getClass().getSimpleName();
     }
 
-    record Job(String id, String flowId, String versionId, String state, String operatorName) {}
+    record Job(String id, String flowId, String versionId, String state, String operatorName, boolean streaming, int taskMemory) {}
 
     @Scheduled(fixedDelay = 3000)
     public void dispatch() {
@@ -86,12 +98,12 @@ public class OperatorDispatcher {
               UPDATE deployment SET next_run=now()+make_interval(mins=>interval_minutes)
               WHERE NOT paused AND interval_minutes>0 AND next_run<=now()
                 AND EXISTS (SELECT 1 FROM flow WHERE id=flow_id AND NOT archived)
-              RETURNING flow_id,version_id)
-            INSERT INTO execution(id,flow_id,version_id,state)
-            SELECT gen_random_uuid()::text,flow_id,version_id,'QUEUED' FROM due ON CONFLICT DO NOTHING
+              RETURNING flow_id,version_id,task_memory)
+            INSERT INTO execution(id,flow_id,version_id,state,task_memory)
+            SELECT gen_random_uuid()::text,flow_id,version_id,'QUEUED',task_memory FROM due ON CONFLICT DO NOTHING
             """).update();
         var running = db.sql("""
-                SELECT id,flow_id,version_id,state,operator_name FROM execution
+                SELECT id,flow_id,version_id,state,operator_name,streaming,task_memory FROM execution
                 WHERE operator_name IS NOT NULL
                   AND (state <> 'SUCCESS' OR web_ui_until IS NULL OR web_ui_until <= now())
                 ORDER BY started_at
@@ -109,17 +121,19 @@ public class OperatorDispatcher {
                 .query(Long.class).single();
         if (activeJobs >= Math.max(1, maxConcurrentJobs)) return;
         db.sql("""
-                UPDATE execution SET state='RUNNING', started_at=now(), operator_name='tapdata-'||id
+                UPDATE execution SET state='RUNNING', phase='SUBMITTING',phase_since=now(), started_at=now(), operator_name='tapdata-'||id
                 WHERE id=(SELECT id FROM execution WHERE state='QUEUED'
+                          AND (NOT streaming OR (SELECT count(*) FROM execution
+                              WHERE streaming AND state IN ('RUNNING','STOPPING')) < ?)
                           ORDER BY started_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-                RETURNING id,flow_id,version_id,state,operator_name
-                """).query(Job.class).optional().ifPresent(this::submit);
+                RETURNING id,flow_id,version_id,state,operator_name,streaming,task_memory
+                """).param(maxStreams).query(Job.class).optional().ifPresent(this::submit);
     }
 
     private void submit(Job job) {
         log.info("提交 FlinkDeployment executionId={} flowId={} deployment={}", job.id(), job.flowId(), job.operatorName());
         try {
-            jobs.submit(job.operatorName(), job.flowId(), job.versionId(), job.id());
+            jobs.submit(job.operatorName(), job.flowId(), job.versionId(), job.id(), job.streaming(), job.taskMemory());
             progress(job, "已创建 FlinkDeployment，等待 Operator 回报状态");
         } catch (KubernetesClientException e) {
             // A timeout or conflict may mean the API already created this execution.
@@ -156,7 +170,7 @@ public class OperatorDispatcher {
         if (resource == null) {
             if (job.state().equals("RUNNING")) progress(job, "未查到 FlinkDeployment，等待再次确认");
             db.sql("""
-                    UPDATE execution SET operator_name=NULL, web_ui_until=NULL,
+                    UPDATE execution SET operator_name=NULL, phase=NULL, web_ui_until=NULL,
                     state=CASE state WHEN 'STOPPING' THEN 'STOPPED' WHEN 'RUNNING' THEN 'FAILED' ELSE state END,
                     finished_at=coalesce(finished_at,now()),
                     detail=CASE WHEN state='RUNNING' THEN coalesce(detail,'{}') ||
@@ -175,6 +189,18 @@ public class OperatorDispatcher {
         JsonNode status = mapper.valueToTree(resource.getStatus());
         progress(job, describe(status));
         String state = status.path("jobStatus").path("state").asText("");
+        String phase = phase(status);
+        if (!phase.equals("RUNNING") && !java.util.Set.of("FINISHED","FAILED","CANCELED").contains(state)
+                && db.sql("SELECT (phase IS DISTINCT FROM 'RUNNING' AND phase_since < now()-make_interval(secs=>?)) FROM execution WHERE id=?")
+                    .params(Math.max(30,startupTimeout),job.id()).query(Boolean.class).single()) {
+            logs.capture(job,true);
+            finish(job, "FAILED", Map.of("error","启动或恢复超时 · " + describe(status)));
+            return;
+        }
+        db.sql("""
+            UPDATE execution SET phase=?,phase_since=CASE WHEN phase='RUNNING' THEN now() ELSE phase_since END
+            WHERE id=? AND phase IS DISTINCT FROM ?
+            """).params(phase,job.id(),phase).update();
         var reported = status.path("error");
         String error = reported.isObject() ? reported.toString() : reported.asText("");
         if ("FINISHED".equals(state)) {
@@ -201,7 +227,7 @@ public class OperatorDispatcher {
         // Retain only the latest successful deployment on this small cluster.
         db.sql("""
                 WITH completed AS (
-                    UPDATE execution SET state=?, finished_at=now(), detail=?::jsonb || coalesce(detail,'{}'),
+                    UPDATE execution SET phase=NULL, state=?, finished_at=now(), detail=?::jsonb || coalesce(detail,'{}'),
                         web_ui_until=CASE WHEN ? > 0 THEN now()+make_interval(mins => ?) END
                     WHERE id=? AND state='RUNNING' RETURNING id, state
                 )

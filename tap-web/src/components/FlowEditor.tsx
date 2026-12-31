@@ -155,6 +155,7 @@ export default function FlowEditor({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [streaming, setStreaming] = useState(false);
   const [publishForm, setPublishForm] = useState<{ run: boolean; existing?: string }>();
   const [note, setNote] = useState<string>();
   const [history, setHistory] = useState(false);
@@ -332,9 +333,11 @@ export default function FlowEditor({
       return;
     }
     setHistory(false);
+    setStreaming(!!summary?.streaming);
     setPublishForm({ run, existing });
   }
-  async function confirmPublish(minutes: string) {
+  async function confirmPublish(form: FormData) {
+    const minutes = streaming ? '0' : String(form.get('minutes'));
     if (!publishForm) return;
     const { run, existing } = publishForm;
     setPublishForm(undefined);
@@ -348,7 +351,8 @@ export default function FlowEditor({
     try {
       const id = existing || (await saveDraft(content, '发布快照'))?.id;
       const result = await send<Report>(
-        path + '/publish?version=' + id + '&minutes=' + minutes + '&start=' + run,
+        path + '/publish?version=' + id + '&minutes=' + minutes + '&start=' + run +
+          '&streaming=' + streaming + '&taskMemory=' + form.get('taskMemory'),
       );
       setReport(result);
       setReportSource(content);
@@ -963,6 +967,7 @@ export default function FlowEditor({
                       s3: '#739868',
                       local: '#c29b61',
                       mysql: '#86acdd',
+                      mariadb: '#52a39d',
                       kafka: '#b3a0d2',
                       filter: '#8a9fbe',
                       transform: '#d3b481',
@@ -1082,7 +1087,7 @@ export default function FlowEditor({
                   </p>
                   <p>
                     {summary?.revision ? '已发布 v' + summary.revision : '尚未发布'} ·{' '}
-                    {summary?.minutes ? '每 ' + summary.minutes + ' 分钟' : '手动运行'}
+                    {summary?.streaming ? '实时同步' : summary?.minutes ? '每 ' + summary.minutes + ' 分钟' : '手动运行'}
                   </p>
                   {nodes.map((n) => (
                     <button key={n.id} onClick={() => focus(n.id)}>
@@ -1209,12 +1214,32 @@ export default function FlowEditor({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              confirmPublish(String(new FormData(e.currentTarget).get('minutes')));
+              confirmPublish(new FormData(e.currentTarget));
             }}
           >
             <p className="modal-description">
               {publishForm.existing ? '发布选中的历史版本' : '为当前草稿创建发布快照'} · {flowName}
             </p>
+            <label className="form-label">
+              运行模式
+              <select value={streaming ? 'stream' : 'batch'} onChange={e => setStreaming(e.target.value === 'stream')}>
+                <option value="batch">批量同步 · 手动或定时</option>
+                <option value="stream">实时同步 · 持续运行</option>
+              </select>
+            </label>
+            <label className="form-label">
+              TaskManager 内存
+              <select name="taskMemory" defaultValue={summary?.taskMemory || 256}>
+                {[256,320,384].map(m => <option key={m} value={m}>{m} MiB</option>)}
+              </select>
+            </label>
+            {streaming ? (
+              <div className="info-note">
+                选择一个源。MySQL 表先全量再跟踪增删改，Kafka 持续读取 JSON，PostgreSQL 仅轮询递增列。
+                目标须为 MySQL 或 PostgreSQL 主键表，映射请保留主键。源删除或更新后不满足过滤条件时会删除目标行。
+                启动后占用一个并发名额，其他任务可能排队。请在执行记录中停止。
+              </div>
+            ) : <>
             <label className="form-label">
               定时间隔（分钟）
               <input
@@ -1231,6 +1256,7 @@ export default function FlowEditor({
               数据库和 Kafka 目标追加写入，文件目标覆盖同名文件。
               {publishForm.run ? '发布后立即执行一次。' : '定时任务在间隔结束后首次执行。'}
             </div>
+            </>}
             <div className="modal-actions">
               <button className="button button-primary">
                 {publishForm.run ? '确认发布并运行' : '确认发布'}

@@ -3,6 +3,7 @@ package com.tapdata.run;
 import com.tapdata.run.config.RunOptions;
 import com.tapdata.run.model.FlowPlan;
 import com.tapdata.run.operator.NodeOperator;
+import com.tapdata.run.operator.JdbcBatchSource;
 import com.tapdata.run.planner.FlowPlanner;
 import com.tapdata.run.repository.FlowRepository;
 import org.apache.flink.api.common.typeinfo.Types;
@@ -30,7 +31,8 @@ public final class TapdataRunApplication {
             stage = "构建 Flink 执行图";
             repository.progress("已解析 " + plan.nodes().size() + " 个节点，正在" + stage);
             var environment = StreamExecutionEnvironment.getExecutionEnvironment();
-            build(environment, options, plan);
+            if (options.streaming()) com.tapdata.run.stream.StreamingGraph.build(environment, options, plan, repository);
+            else build(environment, options, plan);
             stage = "执行 Flink 作业";
             repository.progress("执行图已生成，正在启动 Flink 作业");
             environment.execute("tapdata-" + options.executionId());
@@ -44,11 +46,17 @@ public final class TapdataRunApplication {
     static void build(StreamExecutionEnvironment environment, RunOptions options, FlowPlan plan) {
         environment.setParallelism(1);
         var batch = Types.LIST(Types.MAP(Types.STRING, Types.GENERIC(Object.class)));
+        boolean chunked = JdbcBatchSource.supports(plan);
         var outputs = new HashMap<String, DataStream<List<Map<String,Object>>>>();
         for (var node : plan.nodes()) {
             DataStream<List<Map<String,Object>>> input;
             if (node.parents().isEmpty()) {
                 if (!"数据源".equals(node.category())) throw new IllegalArgumentException("节点缺少上游 " + node.id());
+                if (chunked) {
+                    outputs.put(node.id(),environment.addSource(new JdbcBatchSource(node,options),batch)
+                            .name(node.kind()+"-"+node.id()).uid(node.id()));
+                    continue;
+                }
                 input = environment.fromCollection(List.of(new ArrayList<Map<String,Object>>()), batch);
             } else {
                 input = outputs.get(node.parents().get(0));

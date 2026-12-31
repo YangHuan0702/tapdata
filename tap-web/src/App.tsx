@@ -633,7 +633,7 @@ export default function App() {
                     title: '调度 / 最近运行',
                     render: (f) => (
                       <div>
-                        {(f.minutes ? f.minutes + ' 分钟' : f.revision ? '手动' : '—') +
+                        {f.streaming ? '实时 · 持续运行' : (f.minutes ? f.minutes + ' 分钟' : f.revision ? '手动' : '—') +
                           (components(f).some((n) => n.increment)
                             ? ' · 增量'
                             : f.revision

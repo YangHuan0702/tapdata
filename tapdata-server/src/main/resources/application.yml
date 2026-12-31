@@ -23,11 +23,14 @@ kubernetes:
   master-url: ${KUBERNETES_MASTER_URL:https://kubernetes.default.svc:6443}
   kubeconfig: ${KUBERNETES_KUBECONFIG:/data/config/kubeconfig}
   namespace: ${KUBERNETES_NAMESPACE:halosky}
-  image: ${KUBERNETES_IMAGE:124.222.172.18/halo/tapdata-run:0.2.0}
+  image: ${KUBERNETES_IMAGE:124.222.172.18/halo/tapdata-run:0.3.0}
   jar-uri: ${KUBERNETES_JAR_URI:local:///opt/flink/usrlib/tapdata-run-0.1.0.jar}
   entry-class: ${KUBERNETES_ENTRY_CLASS:com.tapdata.run.TapdataRunApplication}
   service-account: ${KUBERNETES_SERVICE_ACCOUNT:flink}
   max-concurrent-jobs: ${KUBERNETES_MAX_CONCURRENT_JOBS:1}
+  max-streams: ${KUBERNETES_MAX_STREAMS:1}
+  startup-timeout-seconds: ${KUBERNETES_STARTUP_TIMEOUT_SECONDS:300}
+  checkpoint-dir: ${KUBERNETES_CHECKPOINT_DIR:}
   job-manager-memory: ${KUBERNETES_JOB_MANAGER_MEMORY:384m}
   task-manager-memory: ${KUBERNETES_TASK_MANAGER_MEMORY:256m}
   web-ui-retention-minutes: ${KUBERNETES_WEB_UI_RETENTION_MINUTES:5}

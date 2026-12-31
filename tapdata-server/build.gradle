@@ -26,6 +26,7 @@ dependencies {
     compileOnly 'org.projectlombok:lombok'
     annotationProcessor 'org.projectlombok:lombok'
     implementation 'org.postgresql:postgresql'
+    implementation("org.mariadb.jdbc:mariadb-java-client:3.5.3") { transitive = false }
     implementation 'com.mysql:mysql-connector-j:9.2.0'
     implementation 'com.clickhouse:clickhouse-jdbc:0.7.2'
     implementation 'org.apache.kafka:kafka-clients:3.9.1'

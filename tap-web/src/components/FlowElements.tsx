@@ -19,6 +19,7 @@ export function ConnectorIcon({ kind, size = 22 }: { kind: NodeKind; size?: numb
     s3: Cloud,
     local: Folder,
     mysql: Database,
+    mariadb: Database,
     kafka: Radio,
     filter: Filter,
     transform: Braces,

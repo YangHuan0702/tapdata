@@ -4,9 +4,10 @@ import Dialog from './Dialog';
 import { createConnection, send, message } from '../api';
 import type { ConnectionKind, DataConnection } from '../api';
 
-const ports = { mysql: 3306, postgres: 5432, warehouse: 8123, kafka: 9092 };
+const ports = { mysql: 3306, mariadb: 3306, postgres: 5432, warehouse: 8123, kafka: 9092 };
 export const connectionNames = {
   mysql: 'MySQL',
+  mariadb: 'MariaDB',
   postgres: 'PostgreSQL',
   warehouse: 'ClickHouse',
   kafka: 'Kafka',

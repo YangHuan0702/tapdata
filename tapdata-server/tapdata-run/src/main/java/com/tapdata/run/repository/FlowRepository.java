@@ -27,8 +27,8 @@ public final class FlowRepository {
         return query("""
                 SELECT v.graph_definition FROM flow_version v JOIN execution e
                   ON v.id=e.version_id AND v.flow_id=e.flow_id
-                WHERE v.flow_id=? AND v.id=? AND e.id=? AND e.state='RUNNING'
-                """, options.flowId(), options.versionId(), options.executionId());
+                WHERE v.flow_id=? AND v.id=? AND e.id=? AND e.state='RUNNING' AND e.streaming=?::boolean
+                """, options.flowId(), options.versionId(), options.executionId(), Boolean.toString(options.streaming()));
     }
 
     public Connection connection(String id) throws SQLException {

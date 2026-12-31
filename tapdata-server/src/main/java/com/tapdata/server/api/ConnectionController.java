@@ -19,7 +19,7 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/api/v1/connections")
 public class ConnectionController {
     public record Config(@NotBlank @Size(max=120) String name,
-                         @NotNull @Pattern(regexp="mysql|postgres|warehouse|kafka|s3|local") String kind,
+                         @NotNull @Pattern(regexp="mysql|mariadb|postgres|warehouse|kafka|s3|local") String kind,
                          @Size(max=255) @Pattern(regexp="[a-zA-Z0-9.:%_-]+") String host,
                          @Min(1) @Max(65535) Integer port,
                          @Size(max=128) String database,

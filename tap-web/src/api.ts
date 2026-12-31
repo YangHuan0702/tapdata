@@ -1,6 +1,6 @@
 import type { FlowEdge, FlowNode, FlowNodeData, WorkspaceFlow } from './model';
 
-const API_BASE = (
+export const API_BASE = (
   (import.meta as ImportMeta & { env: { VITE_API_BASE_URL?: string } }).env.VITE_API_BASE_URL ||
   '/tapflow-api/v1'
 ).replace(/\/$/, '');
@@ -67,7 +67,7 @@ export async function createFlow(flow: Pick<WorkspaceFlow, 'name' | 'nodes' | 'e
     }),
   );
 }
-export type ConnectionKind = 'mysql' | 'postgres' | 'warehouse' | 'kafka' | 's3' | 'local';
+export type ConnectionKind = 'mariadb' | 'mysql' | 'postgres' | 'warehouse' | 'kafka' | 's3' | 'local';
 export type DataConnection = {
   id: string;
   name: string;
@@ -103,6 +103,8 @@ export type Summary = {
   updatedAt: string;
   createdAt: string;
   minutes: number;
+  streaming?: boolean;
+  taskMemory?: number;
   revision?: number;
   lastRun?: string;
   components?: string;
@@ -127,6 +129,9 @@ export type Report = {
   after?: Record<string, unknown>[];
 };
 export type Run = {
+  streaming?: boolean;
+  taskMemory?: number;
+  phase?: string;
   webUiUntil?: string;
   progress?: string;
   id: string;

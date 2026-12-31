@@ -12,11 +12,20 @@ import org.apache.flink.streaming.api.functions.sink.SinkFunction;
 import java.util.List;
 import java.util.Map;
 
-/** Each bounded upstream emits exactly one batch, including an empty source. */
-public final class NodeOperator implements MapFunction<List<Map<String,Object>>, List<Map<String,Object>>>,
+/** Bounded operator. JDBC chunks share a transaction until Flink signals end of input. */
+public final class NodeOperator extends org.apache.flink.api.common.functions.AbstractRichFunction implements MapFunction<List<Map<String,Object>>, List<Map<String,Object>>>,
         SinkFunction<List<Map<String,Object>>> {
     private final RunOptions options;
     private final FlowNode node;
+    private transient FlowRepository repo;
+    private transient com.tapdata.engine.Connection target;
+    private transient long inputs, outputs, lastReport;
+    private transient double elapsed;
+    private transient Map<String,Object> latest;
+    private transient boolean dirty;
+    private transient java.sql.Connection db;
+    private transient Map<String,Integer> types;
+    private transient String table;
 
     public NodeOperator(RunOptions options, FlowNode node) {
         this.options = options;
@@ -30,7 +39,8 @@ public final class NodeOperator implements MapFunction<List<Map<String,Object>>,
 
     @Override
     public List<Map<String,Object>> map(List<Map<String,Object>> input) throws Exception {
-        var repository = new FlowRepository(options);
+        if (repo == null) repo = new FlowRepository(options);
+        var repository = repo;
         try {
             return execute(input, repository);
         } catch (Exception failure) {
@@ -45,7 +55,7 @@ public final class NodeOperator implements MapFunction<List<Map<String,Object>>,
         var json = new ObjectMapper();
         var data = json.readTree(node.configuration());
         String label = node.category() + " · " + data.path("label").asText(node.id()).replaceAll("[\\r\\n]", " ");
-        repository.progress(label + " 开始，输入 " + input.size() + " 行");
+        if (latest == null) repository.progress(label + " 开始，输入 " + input.size() + " 行");
         var engine = new NodeEngine(json);
         long start = System.nanoTime();
         String connectionId = data.path("connectionId").asText();
@@ -60,19 +70,61 @@ public final class NodeOperator implements MapFunction<List<Map<String,Object>>,
             }
             case "数据处理" -> rows = engine.transform(data, input);
             case "数据目标" -> {
-                var target = repository.connection(connectionId);
-                engine.validateTarget(target, data, input);
-                repository.progress(label + " 校验通过，正在写入 " + input.size() + " 行");
-                engine.write(target, data, input);
+                if (target == null) {
+                    target = repository.connection(connectionId);
+                    engine.validateTarget(target, data, input);
+                    repository.progress(label + " 校验通过，正在写入");
+                }
+                if (java.util.Set.of("mysql","mariadb","postgres").contains(target.kind())) {
+                    if (db == null) {
+                        table = engine.identifier(data.path("table").asText(),target.kind());
+                        db = engine.open(target,30,false);
+                        db.setAutoCommit(false);
+                        types = engine.targetColumnTypes(db,table);
+                    }
+                    if (!input.isEmpty()) {
+                        var fields = new java.util.ArrayList<>(input.get(0).keySet());
+                        String columns = fields.stream().map(f -> engine.identifier(f,target.kind()))
+                                .collect(java.util.stream.Collectors.joining(","));
+                        String params = String.join(",",java.util.Collections.nCopies(fields.size(),"?"));
+                        NodeEngine.writeBatch(db,"INSERT INTO "+table+" ("+columns+") VALUES ("+params+")",
+                                fields,types,input,false);
+                    }
+                } else engine.write(target, data, input);
                 rows = input;
             }
             default -> throw new IllegalArgumentException("未知节点类型 " + node.category());
         }
-        // The execution_event_change trigger emits one completion event from these metrics.
-        repository.record(node.id(), Map.of("label", data.path("label").asText().isBlank() ? node.id() : data.path("label").asText(), "role", node.category(),
-                "inputs", input.size(), "outputs", rows.size(), "retries", 0,
-                "ms", (System.nanoTime() - start) / 1_000_000.0), cursor);
-        System.out.printf("executionId=%s nodeId=%s 完成，输出 %d 行%n", options.executionId(), node.id(), rows.size());
+        inputs += input.size();
+        outputs += rows.size();
+        elapsed += (System.nanoTime()-start)/1_000_000.0;
+        latest = Map.of("label", data.path("label").asText(node.id()), "role",node.category(),
+                "inputs",inputs,"outputs",outputs,"retries",0,"ms",elapsed);
+        dirty = true;
+        if (db == null && (cursor != null || System.currentTimeMillis()-lastReport >= 15000)) {
+            repository.record(node.id(),latest,cursor);
+            lastReport = System.currentTimeMillis();
+            dirty = false;
+        }
         return rows;
+    }
+
+    @Override
+    public void finish() throws Exception {
+        if (db == null) return;
+        db.commit();
+        db.close();
+        db=null;
+        repo.record(node.id(),latest,null);
+        dirty=false;
+    }
+
+    @Override
+    public void close() throws Exception {
+        if (db != null) {
+            try { db.rollback(); } finally { db.close(); }
+            return;
+        }
+        if (dirty) repo.record(node.id(),latest,null);
     }
 }

@@ -36,7 +36,7 @@ public class NodeEngine {
 
     protected static final int MAX_ROWS = 100_000;
     protected static final long MAX_BYTES = 64L * 1024 * 1024;
-    protected static final Set<String> DATABASES = Set.of("postgres", "mysql", "warehouse");
+    protected static final Set<String> DATABASES = Set.of("postgres", "mysql", "mariadb", "warehouse");
     protected static final Set<String> FILES = Set.of("local", "s3");
     protected static final Pattern IDENTIFIER = Pattern.compile("[\\w$ -]+");
     protected final ObjectMapper mapper;
@@ -159,7 +159,7 @@ public class NodeEngine {
         }
     }
 
-    private Map<String,Integer> targetColumnTypes(java.sql.Connection db,String table)throws SQLException {
+    public Map<String,Integer> targetColumnTypes(java.sql.Connection db,String table)throws SQLException {
         try(PreparedStatement ps=db.prepareStatement("SELECT * FROM "+table+" WHERE 1=0");ResultSet rs=ps.executeQuery()) {
             ResultSetMetaData metadata=rs.getMetaData();
             Map<String,Integer> types=new HashMap<>();
@@ -204,14 +204,14 @@ public class NodeEngine {
     protected Map<String,List<Map<String,Object>>> metadata(Connection c)throws Exception{if("local".equals(c.kind())){Path root=localPath(c, "metadata-marker").getParent();Map<String,List<Map<String,Object>>> out=new LinkedHashMap<>();try(var stream=Files.walk(root)){stream.filter(Files::isRegularFile).limit(1000).forEach(p->out.put(root.relativize(p).toString(),List.of()));}return out;} if("s3".equals(c.kind())){try(S3Client s3=S3Client.builder().region(Region.of(c.region())).build()){Map<String,List<Map<String,Object>>> out=new LinkedHashMap<>();s3.listObjectsV2Paginator(ListObjectsV2Request.builder().bucket(c.bucket()).build()).contents().stream().limit(1000).forEach(x->out.put(x.key(),List.of()));return out;}} if("kafka".equals(c.kind())){try(KafkaConsumer<byte[],byte[]> consumer=new KafkaConsumer<>(kafkaProperties(c,false))){Map<String,List<Map<String,Object>>> out=new LinkedHashMap<>();consumer.listTopics(Duration.ofSeconds(6)).keySet().stream().sorted().forEach(x->out.put(x,List.of()));return out;}} require(DATABASES.contains(c.kind()),"不支持的连接类型");String sql="warehouse".equals(c.kind())?"SELECT database AS ns, table AS tbl, name AS field, type AS dtype, is_in_primary_key AS pk FROM system.columns ORDER BY table, position":"SELECT c.table_schema AS ns,c.table_name AS tbl,c.column_name AS field,c.data_type AS dtype,false AS pk FROM information_schema.columns c WHERE c.table_schema NOT IN ('information_schema','pg_catalog') ORDER BY c.table_schema,c.table_name,c.ordinal_position";Map<String,List<Map<String,Object>>> out=new LinkedHashMap<>();for(Map<String,Object>r:query(c,sql,20000,30))out.computeIfAbsent(r.get("ns")+"."+r.get("tbl"),k->new ArrayList<>()).add(r);return out;}
 
     public List<Map<String,Object>> query(Connection c,String sql,int limit,int timeout)throws SQLException{try(java.sql.Connection db=open(c,timeout,true);PreparedStatement ps=db.prepareStatement(sql)){ps.setMaxRows(limit);try(ResultSet rs=ps.executeQuery()){List<Map<String,Object>>out=new ArrayList<>();ResultSetMetaData md=rs.getMetaData();while(rs.next()){Map<String,Object>r=new LinkedHashMap<>();for(int i=1;i<=md.getColumnCount();i++)r.put(md.getColumnLabel(i),rs.getObject(i));out.add(r);}return out;}}}
-    private java.sql.Connection open(Connection c,int timeout,boolean readOnly)throws SQLException{String url; if ("postgres".equals(c.kind())) url="jdbc:postgresql://"+c.host()+":"+c.port()+"/"+c.database()+"?options=-c%20statement_timeout%3D"+(timeout*1000); else if ("mysql".equals(c.kind())) url="jdbc:mysql://"+c.host()+":"+c.port()+"/"+c.database()+"?connectTimeout="+(timeout*1000); else if ("warehouse".equals(c.kind())) url="jdbc:clickhouse://"+c.host()+":"+c.port()+"/"+c.database(); else throw new SQLException("不支持的连接类型");String password=connectionPassword(c);java.sql.Connection db=DriverManager.getConnection(url,c.username(),password);db.setReadOnly(readOnly);return db;}
-    private Properties kafkaProperties(Connection c,boolean producer){Properties p=new Properties();p.put(producer?ProducerConfig.BOOTSTRAP_SERVERS_CONFIG:ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG,c.host()+":"+c.port());if (producer) { p.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName()); p.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName()); }if(!producer){p.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG,ByteArrayDeserializer.class.getName());p.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG,ByteArrayDeserializer.class.getName());p.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG,"earliest");p.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG,"false");}if(c.username()!=null&&!c.username().isBlank()){p.put("security.protocol","SASL_SSL");p.put("sasl.mechanism","PLAIN");p.put("sasl.jaas.config","org.apache.kafka.common.security.plain.PlainLoginModule required username=\""+c.username()+"\" password=\""+connectionPassword(c)+"\";");}return p;}
+    public java.sql.Connection open(Connection c,int timeout,boolean readOnly)throws SQLException{String url; if ("postgres".equals(c.kind())) url="jdbc:postgresql://"+c.host()+":"+c.port()+"/"+c.database()+"?options=-c%20statement_timeout%3D"+(timeout*1000); else if ("mariadb".equals(c.kind())) url="jdbc:mariadb://"+c.host()+":"+c.port()+"/"+c.database()+"?connectTimeout="+(timeout*1000); else if ("mysql".equals(c.kind())) url="jdbc:mysql://"+c.host()+":"+c.port()+"/"+c.database()+"?connectTimeout="+(timeout*1000); else if ("warehouse".equals(c.kind())) url="jdbc:clickhouse://"+c.host()+":"+c.port()+"/"+c.database(); else throw new SQLException("不支持的连接类型");String password=connectionPassword(c);java.sql.Connection db=DriverManager.getConnection(url,c.username(),password);db.setReadOnly(readOnly);return db;}
+    public Properties kafkaProperties(Connection c,boolean producer){Properties p=new Properties();p.put(producer?ProducerConfig.BOOTSTRAP_SERVERS_CONFIG:ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG,c.host()+":"+c.port());if (producer) { p.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName()); p.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, ByteArraySerializer.class.getName()); }if(!producer){p.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG,ByteArrayDeserializer.class.getName());p.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG,ByteArrayDeserializer.class.getName());p.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG,"earliest");p.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG,"false");}if(c.username()!=null&&!c.username().isBlank()){p.put("security.protocol","SASL_SSL");p.put("sasl.mechanism","PLAIN");p.put("sasl.jaas.config","org.apache.kafka.common.security.plain.PlainLoginModule required username=\""+c.username()+"\" password=\""+connectionPassword(c)+"\";");}return p;}
     private Path localPath(Connection c,String key){
         Path root=Path.of(c.rootDirectory()).toAbsolutePath().normalize(), path=root.resolve(key).normalize();
         require(!Path.of(key).isAbsolute()&&!path.equals(root)&&path.startsWith(root),"文件路径越界");
         return path;
     }
-    private String connectionPassword(Connection c){
+    public String connectionPassword(Connection c){
         if(c.password()!=null&&!c.password().isBlank()) return c.password();
         String ref=c.credentialRef();
         return ref==null||ref.isBlank()?"":Optional.ofNullable(System.getenv(ref)).orElse("");
@@ -221,7 +221,7 @@ public class NodeEngine {
     private String csv(String s){return '"'+s.replace("\"","\"\"")+'"';}
     private List<String> splitArgs(String s){return Arrays.stream(s.split(",")).map(String::trim).toList();}
     private boolean truthy(Object v){return v!=null&&!Boolean.FALSE.equals(v)&&!(v instanceof Number n&&n.doubleValue()==0)&&!(v instanceof String s&&s.isBlank());}
-    private String identifier(String value,String kind){require(value!=null&&!value.isBlank()&&Arrays.stream(value.split("\\.")).allMatch(x->IDENTIFIER.matcher(x).matches()),"表名或列名无效");String q="postgres".equals(kind)?"\"":"`";String e="postgres".equals(kind)?"\"":"`";return Arrays.stream(value.split("\\.")).map(x->q+x+e).collect(Collectors.joining("."));}
+    public String identifier(String value,String kind){require(value!=null&&!value.isBlank()&&Arrays.stream(value.split("\\.")).allMatch(x->IDENTIFIER.matcher(x).matches()),"表名或列名无效");String q="postgres".equals(kind)?"\"":"`";String e="postgres".equals(kind)?"\"":"`";return Arrays.stream(value.split("\\.")).map(x->q+x+e).collect(Collectors.joining("."));}
     protected void require(boolean condition,String message){if(!condition)throw new IllegalArgumentException(message);}
 
     public List<Map<String,Object>> source(Connection connection, JsonNode node, Object cursor) throws Exception {

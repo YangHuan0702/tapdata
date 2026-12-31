@@ -1,7 +1,7 @@
 import type { Edge, Node } from '@xyflow/react';
 
 export type NodeKind =
-  'mysql' | 'kafka' | 'filter' | 'transform' | 'postgres' | 'warehouse' | 's3' | 'local';
+  'mariadb' | 'mysql' | 'kafka' | 'filter' | 'transform' | 'postgres' | 'warehouse' | 's3' | 'local';
 export const fileFormats = ['CSV', 'JSONL', 'Parquet'] as const;
 export type FileFormat = (typeof fileFormats)[number];
 export const isFileKind = (kind: NodeKind) => kind === 's3' || kind === 'local';
@@ -51,6 +51,13 @@ export const catalog: {
     description: '运行服务所在机器的文件目录',
     category: '数据源',
     subtitle: '本地文件 · 服务端目录',
+  },
+  {
+    kind: 'mariadb',
+    name: 'MariaDB',
+    description: 'MariaDB 批量读取与写入',
+    category: '数据源',
+    subtitle: 'MariaDB · 数据读取',
   },
   {
     kind: 'mysql',
