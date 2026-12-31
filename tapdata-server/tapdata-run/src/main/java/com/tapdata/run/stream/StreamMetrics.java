@@ -11,7 +11,7 @@ import java.util.Map;
 
 /** Metrics are local to this attempt. Publish changes on checkpoints, including a quiet tail. */
 final class StreamMetrics extends RichFlatMapFunction<FlowRecord,FlowRecord>
-        implements org.apache.flink.streaming.api.checkpoint.CheckpointedFunction {
+        implements org.apache.flink.streaming.api.checkpoint.CheckpointedFunction, org.apache.flink.api.common.state.CheckpointListener {
     private final RunOptions options;
     private final FlowNode node;
     private final RecordTransform transform;
@@ -42,12 +42,16 @@ final class StreamMetrics extends RichFlatMapFunction<FlowRecord,FlowRecord>
         out.collect(record);
     }
 
+    public void notifyCheckpointComplete(long id) throws Exception {
+        if (transform == null) repository.checkpoint(id);
+    }
+
     public void initializeState(org.apache.flink.runtime.state.FunctionInitializationContext ctx) {}
 
     public void snapshotState(org.apache.flink.runtime.state.FunctionSnapshotContext ctx) throws Exception {
         if (inputs == reported) return;
-        repository.record(node.id(),Map.of("label",label,"role",node.category(),"inputs",transform==null ? 0 : inputs,
-                "outputs",outputs,"ms",System.currentTimeMillis()-started,"retries",getRuntimeContext().getAttemptNumber()),null);
-        reported=inputs;
+        boolean sent = repository.streamMetrics(node.id(),Map.of("label",label,"role",node.category(),"inputs",transform==null ? 0 : inputs,
+                "outputs",outputs,"ms",System.currentTimeMillis()-started,"retries",getRuntimeContext().getAttemptNumber()));
+        if (sent) reported=inputs;
     }
 }

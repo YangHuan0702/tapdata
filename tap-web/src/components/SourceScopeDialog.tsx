@@ -1,3 +1,4 @@
+import { plugins } from '../model';
 import { useState } from 'react';
 import { Results } from './Operations';
 import { send, type Report, metadata, message, type Tables } from '../api';
@@ -66,7 +67,7 @@ export default function SourceScopeDialog({ data, onClose, onApply }: Props) {
     }
   }
   const file = isFileKind(data.kind);
-  const database = !file && data.kind !== 'kafka';
+  const database = !file && plugins[data.kind]?.location !== 'TOPIC';
   const useSql = database && mode === 'sql';
   const value = (file ? path : useSql ? sql : table).trim();
   return (
@@ -128,19 +129,19 @@ export default function SourceScopeDialog({ data, onClose, onApply }: Props) {
         {file ? (
           <>
             <label className="form-label">
-              {data.kind === 's3' ? '对象键' : '相对连接根目录的文件路径'}
+              {plugins[data.kind]?.location === 'BUCKET' ? '对象键' : '相对连接根目录的文件路径'}
               <input
                 list="resources"
                 autoFocus
                 required
                 value={path}
                 pattern={
-                  data.kind === 'local' ? String.raw`(?!/)(?!.*(?:^|/)\.\.(?:/|$))[^\\]+` : undefined
+                  plugins[data.kind]?.location === 'LOCAL' ? String.raw`(?!/)(?!.*(?:^|/)\.\.(?:/|$))[^\\]+` : undefined
                 }
                 placeholder="orders/daily.csv"
                 onChange={(e) => setPath(e.target.value)}
               />
-            {data.kind === 'local' && (
+            {plugins[data.kind]?.location === 'LOCAL' && (
               <small>此处只填写根目录下的文件路径，不需要重复输入连接中配置的根目录。</small>
             )}
             </label>

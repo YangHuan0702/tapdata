@@ -4,16 +4,8 @@ import Dialog from './Dialog';
 import { createConnection, send, message } from '../api';
 import type { ConnectionKind, DataConnection } from '../api';
 
-const ports = { mysql: 3306, mariadb: 3306, postgres: 5432, warehouse: 8123, kafka: 9092 };
-export const connectionNames = {
-  mysql: 'MySQL',
-  mariadb: 'MariaDB',
-  postgres: 'PostgreSQL',
-  warehouse: 'ClickHouse',
-  kafka: 'Kafka',
-  s3: 'Amazon S3',
-  local: '本地文件',
-};
+import { ports, connectionNames, plugins } from '../plugins';
+export { connectionNames } from '../plugins';
 
 export default function ConnectionDialog({
   onClose,
@@ -49,6 +41,7 @@ export default function ConnectionDialog({
               }}
             >
               {label}
+              <small>{plugins[key].streamSource ? ' · 实时源' : ''}{plugins[key].streamSink ? ' · 实时目标' : ''}</small>
             </button>
           ))}
         </div>
@@ -121,7 +114,7 @@ export default function ConnectionDialog({
               ))}
             </select>
           </label>
-          {kind === 's3' ? (
+          {plugins[kind]?.location === 'BUCKET' ? (
             <>
               <label className="form-label">
                 Bucket 名称
@@ -145,7 +138,7 @@ export default function ConnectionDialog({
               </label>
               <p className="field-hint">S3 连接配置使用运行环境身份。</p>
             </>
-          ) : kind === 'local' ? (
+          ) : plugins[kind]?.location === 'LOCAL' ? (
             <label className="form-label">
                 本地连接根目录
               <input
@@ -161,7 +154,7 @@ export default function ConnectionDialog({
           ) : (
             <>
               <label className="form-label">
-                {kind === 'kafka' ? '引导 Broker 主机' : '主机地址'}
+                {plugins[kind]?.location === 'TOPIC' ? '引导 Broker 主机' : '主机地址'}
                 <input
                   name="host"
                   defaultValue={initial?.host}
@@ -181,7 +174,7 @@ export default function ConnectionDialog({
                   onChange={(event) => setPort(event.target.value)}
                 />
               </label>
-              {kind !== 'kafka' && (
+              {plugins[kind]?.location !== 'TOPIC' && (
                 <label className="form-label">
                   数据库名
                   <input name="database" defaultValue={initial?.database} required maxLength={128} />

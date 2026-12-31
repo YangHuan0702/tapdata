@@ -25,7 +25,6 @@ public class OperatorDispatcher {
     private final ObjectMapper mapper;
     @Value("${kubernetes.max-concurrent-jobs:1}") private int maxConcurrentJobs = 1;
     @Value("${kubernetes.max-streams:1}") private int maxStreams = 1;
-    @Value("${kubernetes.startup-timeout-seconds:300}") private int startupTimeout = 300;
     private boolean offline;
     private final Map<String, String> lastStatus = new java.util.HashMap<>();
 
@@ -81,7 +80,7 @@ public class OperatorDispatcher {
                 ? "HTTP " + api.getCode() : cause.getClass().getSimpleName();
     }
 
-    record Job(String id, String flowId, String versionId, String state, String operatorName, boolean streaming, int taskMemory) {}
+    record Job(String id, String flowId, String versionId, String state, String operatorName, boolean streaming, int taskMemory, String resources) {}
 
     @Scheduled(fixedDelay = 3000)
     public void dispatch() {
@@ -98,12 +97,12 @@ public class OperatorDispatcher {
               UPDATE deployment SET next_run=now()+make_interval(mins=>interval_minutes)
               WHERE NOT paused AND interval_minutes>0 AND next_run<=now()
                 AND EXISTS (SELECT 1 FROM flow WHERE id=flow_id AND NOT archived)
-              RETURNING flow_id,version_id,task_memory)
-            INSERT INTO execution(id,flow_id,version_id,state,task_memory)
-            SELECT gen_random_uuid()::text,flow_id,version_id,'QUEUED',task_memory FROM due ON CONFLICT DO NOTHING
+              RETURNING flow_id,version_id,task_memory,resources)
+            INSERT INTO execution(id,flow_id,version_id,state,task_memory,resources)
+            SELECT gen_random_uuid()::text,flow_id,version_id,'QUEUED',task_memory,resources FROM due ON CONFLICT DO NOTHING
             """).update();
         var running = db.sql("""
-                SELECT id,flow_id,version_id,state,operator_name,streaming,task_memory FROM execution
+                SELECT id,flow_id,version_id,state,operator_name,streaming,task_memory,resources::text AS resources FROM execution
                 WHERE operator_name IS NOT NULL
                   AND (state <> 'SUCCESS' OR web_ui_until IS NULL OR web_ui_until <= now())
                 ORDER BY started_at
@@ -126,14 +125,14 @@ public class OperatorDispatcher {
                           AND (NOT streaming OR (SELECT count(*) FROM execution
                               WHERE streaming AND state IN ('RUNNING','STOPPING')) < ?)
                           ORDER BY started_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-                RETURNING id,flow_id,version_id,state,operator_name,streaming,task_memory
+                RETURNING id,flow_id,version_id,state,operator_name,streaming,task_memory,resources::text AS resources
                 """).param(maxStreams).query(Job.class).optional().ifPresent(this::submit);
     }
 
     private void submit(Job job) {
         log.info("提交 FlinkDeployment executionId={} flowId={} deployment={}", job.id(), job.flowId(), job.operatorName());
         try {
-            jobs.submit(job.operatorName(), job.flowId(), job.versionId(), job.id(), job.streaming(), job.taskMemory());
+            jobs.submit(job.operatorName(), job.flowId(), job.versionId(), job.id(), job.streaming(), job.taskMemory(), jobs.profile(job.resources()));
             progress(job, "已创建 FlinkDeployment，等待 Operator 回报状态");
         } catch (KubernetesClientException e) {
             // A timeout or conflict may mean the API already created this execution.
@@ -180,6 +179,9 @@ public class OperatorDispatcher {
             return;
         }
         if (!job.state().equals("RUNNING")) {
+            if ("STOPPING".equals(job.state()))
+                db.sql("UPDATE execution SET observed_at=now() WHERE id=? AND (observed_at IS NULL OR observed_at<now()-interval '10 seconds')")
+                    .param(job.id()).update();
             if (resource.getMetadata().getDeletionTimestamp() == null) {
                 if (job.state().equals("STOPPING")) logs.capture(job, true);
                 jobs.delete(resource);
@@ -190,9 +192,14 @@ public class OperatorDispatcher {
         progress(job, describe(status));
         String state = status.path("jobStatus").path("state").asText("");
         String phase = phase(status);
+        db.sql("""
+            UPDATE execution SET observed_at=now(),
+                running_since=CASE WHEN ?='RUNNING' THEN coalesce(running_since,now()) END
+            WHERE id=? AND (observed_at IS NULL OR observed_at < now()-interval '10 seconds' OR phase IS DISTINCT FROM ?)
+            """).params(phase,job.id(),phase).update();
         if (!phase.equals("RUNNING") && !java.util.Set.of("FINISHED","FAILED","CANCELED").contains(state)
                 && db.sql("SELECT (phase IS DISTINCT FROM 'RUNNING' AND phase_since < now()-make_interval(secs=>?)) FROM execution WHERE id=?")
-                    .params(Math.max(30,startupTimeout),job.id()).query(Boolean.class).single()) {
+                    .params(Math.max(30,jobs.profile(job.resources()).startupSeconds()),job.id()).query(Boolean.class).single()) {
             logs.capture(job,true);
             finish(job, "FAILED", Map.of("error","启动或恢复超时 · " + describe(status)));
             return;

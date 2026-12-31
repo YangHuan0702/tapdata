@@ -1,3 +1,4 @@
+import { plugins } from '../model';
 import { useState } from 'react';
 import { fileFormats, isFileKind, type FlowNodeData, type FileFormat } from '../model';
 import { metadata, message, type DataConnection, type Tables } from '../api';
@@ -27,7 +28,7 @@ export default function Inspector({
   const file = isFileKind(d.kind);
   const selectedConnection = connections.find((c) => c.id === d.connectionId);
   const localTargetPath =
-    d.kind === 'local' && selectedConnection?.rootDirectory && d.filePath
+    plugins[d.kind]?.location === 'LOCAL' && selectedConnection?.rootDirectory && d.filePath
       ? `${selectedConnection.rootDirectory.replace(/\/+$/, '')}/${d.filePath.replace(/^\/+/, '')}`
       : '';
   const [tables, setTables] = useState<Tables>({});
@@ -90,7 +91,7 @@ export default function Inspector({
               <button className="button button-light" onClick={scope}>
                 配置读取范围
               </button>
-              {!file && d.kind !== 'kafka' && (
+              {plugins[d.kind]?.incremental && (
                 <>
                   <label className="form-label">
                     同步方式
@@ -119,22 +120,22 @@ export default function Inspector({
           ) : (
             <>
               <label className="form-label">
-                {d.kind === 'local'
+                {plugins[d.kind]?.location === 'LOCAL'
                   ? '目标文件路径（相对连接根目录）'
                   : file
                     ? '目标路径'
-                    : d.kind === 'kafka'
+                    : plugins[d.kind]?.location === 'TOPIC'
                       ? 'Topic'
                       : '目标表'}
                 <input
                   list="objects"
-                  placeholder={d.kind === 'local' ? 'orders/output.csv' : undefined}
+                  placeholder={plugins[d.kind]?.location === 'LOCAL' ? 'orders/output.csv' : undefined}
                   value={(file ? d.filePath : d.table) || ''}
                   onChange={(e) =>
                     update(file ? { filePath: e.target.value } : { table: e.target.value })
                   }
                 />
-                {d.kind === 'local' && (
+                {plugins[d.kind]?.location === 'LOCAL' && (
                   <small>
                     {localTargetPath
                       ? `最终写入位置：${localTargetPath}`
@@ -239,7 +240,7 @@ export default function Inspector({
             </select>
           </label>
         )}
-        {!file && d.category !== '数据处理' && d.kind !== 'kafka' && (
+        {!file && d.category !== '数据处理' && plugins[d.kind]?.location !== 'TOPIC' && (
           <label className="form-label">
             数据库超时（秒）
             <input

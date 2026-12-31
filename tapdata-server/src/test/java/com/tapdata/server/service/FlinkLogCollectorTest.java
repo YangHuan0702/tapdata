@@ -61,7 +61,7 @@ class FlinkLogCollectorTest {
             var statement = mock(JdbcClient.StatementSpec.class, RETURNS_SELF);
             when(db.sql(anyString())).thenReturn(statement);
             var collector = new FlinkLogCollector(client, db, "ns");
-            collector.collect(new OperatorDispatcher.Job("x", "f", "v", "RUNNING", "tapdata-x", false, 256));
+            collector.collect(new OperatorDispatcher.Job("x", "f", "v", "RUNNING", "tapdata-x", false, 256,"{}"));
             assertTrue(requests.stream().anyMatch(r -> r.contains("labelSelector=app%3Dtapdata-x")), requests.toString());
             verify(statement).params("x", "tapdata-x-jm", 0, "jobmanager", "old");
             verify(statement).params("x", "tapdata-x-jm", 1, "jobmanager", "DB_PASSWORD=***");

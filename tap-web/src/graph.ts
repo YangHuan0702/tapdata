@@ -1,3 +1,4 @@
+import { plugins } from './model';
 import { sourceScopeError, isFileKind, type FlowNode, type FlowEdge } from './model';
 import type { DataConnection } from './api';
 
@@ -10,7 +11,7 @@ export function checkNode(n: FlowNode['data']) {
   if (n.increment !== undefined && !n.increment.trim()) return '请填写增量字段';
   if (n.category === '数据源') return sourceScopeError(n);
   if (isFileKind(n.kind)) return n.filePath?.trim() ? '' : '请指定目标路径';
-  return n.table?.trim() ? '' : n.kind === 'kafka' ? '请填写 Topic' : '请填写目标表';
+  return n.table?.trim() ? '' : plugins[n.kind]?.location === 'TOPIC' ? '请填写 Topic' : '请填写目标表';
 }
 export function problems(nodes: FlowNode[], edges: FlowEdge[], connections: DataConnection[]) {
   const issues: { id: string; text: string }[] = [];

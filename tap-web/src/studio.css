@@ -734,3 +734,10 @@ details summary {
   .run-logs > .results, .run-logs .flink-logs { max-height:480px }
   .run-retention { margin-left:0 }
 }
+
+.resource-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 14px }
+.resource-fields input[type=checkbox] { width:auto; height:auto }
+.health { flex:none; font-size:12px; color:#526784; margin-bottom:12px; line-height:1.8; padding:6px 12px; background:#f3f7fc; border-radius:8px }
+.health summary { cursor:pointer; color:#244979 }
+.health svg { width:100%; height:50px; display:block; background:white }
+@media (max-width:480px) { .resource-fields { grid-template-columns:1fr } }

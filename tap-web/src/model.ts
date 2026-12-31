@@ -1,10 +1,25 @@
+export type Plugin = {
+  kind: string;
+  name: string;
+  port: number;
+  streamSource: boolean;
+  streamSink: boolean;
+  cursor: boolean;
+  location: 'DATABASE'|'TOPIC'|'LOCAL'|'BUCKET';
+  parallelSource: boolean;
+  incremental: boolean;
+};
+
+export const connectionNames: Record<string,string> = Object.create(null);
+export const ports: Record<string,number> = Object.create(null);
+export const plugins: Record<string,Plugin> = Object.create(null);
+
 import type { Edge, Node } from '@xyflow/react';
 
-export type NodeKind =
-  'mariadb' | 'mysql' | 'kafka' | 'filter' | 'transform' | 'postgres' | 'warehouse' | 's3' | 'local';
+export type NodeKind = string;
 export const fileFormats = ['CSV', 'JSONL', 'Parquet'] as const;
 export type FileFormat = (typeof fileFormats)[number];
-export const isFileKind = (kind: NodeKind) => kind === 's3' || kind === 'local';
+export const isFileKind = (kind: NodeKind) => plugins[kind]?.location === 'BUCKET' || plugins[kind]?.location === 'LOCAL';
 export type FlowNodeData = {
   label: string;
   kind: NodeKind;
@@ -39,41 +54,6 @@ export const catalog: {
   subtitle: string;
 }[] = [
   {
-    kind: 's3',
-    name: 'Amazon S3',
-    description: '对象存储',
-    category: '数据源',
-    subtitle: 'S3 · 对象存储',
-  },
-  {
-    kind: 'local',
-    name: '本地文件',
-    description: '运行服务所在机器的文件目录',
-    category: '数据源',
-    subtitle: '本地文件 · 服务端目录',
-  },
-  {
-    kind: 'mariadb',
-    name: 'MariaDB',
-    description: 'MariaDB 批量读取与写入',
-    category: '数据源',
-    subtitle: 'MariaDB · 数据读取',
-  },
-  {
-    kind: 'mysql',
-    name: 'MySQL',
-    description: '从 MySQL 数据库增量读取数据',
-    category: '数据源',
-    subtitle: 'MySQL · 数据读取',
-  },
-  {
-    kind: 'kafka',
-    name: 'Apache Kafka',
-    description: '订阅消息队列，实时消费事件',
-    category: '数据源',
-    subtitle: 'Kafka · 消息订阅',
-  },
-  {
     kind: 'filter',
     name: '数据清洗',
     description: '过滤空值、去重和标准化字段',
@@ -86,20 +66,6 @@ export const catalog: {
     description: '映射字段名称，转换数据类型',
     category: '数据处理',
     subtitle: 'Transform · 字段转换',
-  },
-  {
-    kind: 'postgres',
-    name: 'PostgreSQL',
-    description: '将处理后的数据写入 PostgreSQL',
-    category: '数据目标',
-    subtitle: 'PostgreSQL · 数据写入',
-  },
-  {
-    kind: 'warehouse',
-    name: 'ClickHouse',
-    description: '将实时数据写入分析型数据仓库',
-    category: '数据目标',
-    subtitle: 'ClickHouse · 分析存储',
   },
 ];
 export const clockTime = () => new Date().toLocaleTimeString('zh-CN', { hour12: false });
@@ -148,6 +114,6 @@ export type ProcessingRule = {
 export function sourceScopeError(data: FlowNodeData): string {
   if (data.category !== '数据源') return '';
   if (isFileKind(data.kind)) return data.filePath?.trim() ? '' : '请指定要读取的文件路径或对象键';
-  if (data.kind === 'kafka') return data.table?.trim() ? '' : '请指定要读取的 Topic';
+  if (plugins[data.kind]?.location === 'TOPIC') return data.table?.trim() ? '' : '请指定要读取的 Topic';
   return data.table?.trim() || data.query?.trim() ? '' : '请选择数据表或填写读取 SQL';
 }

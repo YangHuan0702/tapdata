@@ -20,17 +20,17 @@ public final class StreamPolicy {
                 case "数据源" -> {
                     sources++;
                     source = key;
-                    if (!Set.of("mysql","postgres","kafka").contains(kind) || table.isBlank()
+                    if (!Connectors.get(kind).info().streamSource() || table.isBlank()
                             || !data.path("query").asText("").isBlank())
-                        throw new IllegalArgumentException("实时源请选择 MySQL 表、PostgreSQL 表或 Kafka Topic，不支持自定义 SQL");
+                        throw new IllegalArgumentException("请选择支持实时读取的连接器和表或主题，不支持自定义 SQL");
                     boolean cursor = !data.path("increment").asText("").isBlank();
-                    if (cursor != kind.equals("postgres"))
+                    if (cursor != Connectors.get(kind).info().cursor())
                         throw new IllegalArgumentException("PostgreSQL 需指定唯一递增整数列，MySQL CDC 和 Kafka 请清空增量列");
                 }
                 case "数据目标" -> {
                     targets++;
-                    if (!Set.of("mysql","postgres").contains(kind) || table.isBlank() || !tables.add(key))
-                        throw new IllegalArgumentException("实时目标请选择不同的 MySQL 或 PostgreSQL 主键表");
+                    if (!Connectors.get(kind).info().streamSink() || table.isBlank() || !tables.add(key))
+                        throw new IllegalArgumentException("请选择支持实时写入的不同目标表");
                 }
                 case "数据处理" -> {
                     for (var rule : data.path("rules"))

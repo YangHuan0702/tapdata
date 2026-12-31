@@ -9,7 +9,7 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 /** One transaction per flush. Keys must come from the actual target primary key. */
-final class JdbcTarget implements AutoCloseable {
+final class JdbcTarget implements StreamConnector.Target {
     private static final NodeEngine ENGINE = new NodeEngine(new ObjectMapper());
     private final Connection db;
     private final boolean postgres;
@@ -79,7 +79,7 @@ final class JdbcTarget implements AutoCloseable {
         }
     }
 
-    void write(List<FlowRecord> records) throws SQLException {
+    public void write(List<FlowRecord> records) throws SQLException {
         try {
             int pending = 0;
             for (var record : records) {

@@ -1,3 +1,5 @@
+import ResourceFields from './ResourceFields';
+import { plugins } from '../model';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ReactFlow,
@@ -352,7 +354,8 @@ export default function FlowEditor({
       const id = existing || (await saveDraft(content, '发布快照'))?.id;
       const result = await send<Report>(
         path + '/publish?version=' + id + '&minutes=' + minutes + '&start=' + run +
-          '&streaming=' + streaming + '&taskMemory=' + form.get('taskMemory'),
+          '&streaming=' + streaming + '&taskMemory=' + form.get('taskMemory') +
+          '&resources=' + encodeURIComponent(String(form.get('resources'))),
       );
       setReport(result);
       setReportSource(content);
@@ -628,7 +631,7 @@ export default function FlowEditor({
   };
   const connectionRole = from || libraryCategory === '数据目标' ? '数据目标' : '数据源';
   const nodeChoices: NodeChoice[] = [
-    ...connections.map((connection) => {
+    ...connections.filter(c => catalog.some(item => item.kind === c.kind)).map((connection) => {
       const connector = catalog.find((item) => item.kind === connection.kind)!;
       return {
         id: connection.id,
@@ -973,7 +976,7 @@ export default function FlowEditor({
                       transform: '#d3b481',
                       postgres: '#89a9d3',
                       warehouse: '#d4bc76',
-                    })[node.data.kind as NodeKind]
+                    } as Record<string,string>)[node.data.kind as NodeKind] || '#86acdd'
                   }
                   maskColor="rgba(241,245,249,.72)"
                   nodeStrokeWidth={0}
@@ -1227,12 +1230,8 @@ export default function FlowEditor({
                 <option value="stream">实时同步 · 持续运行</option>
               </select>
             </label>
-            <label className="form-label">
-              TaskManager 内存
-              <select name="taskMemory" defaultValue={summary?.taskMemory || 256}>
-                {[256,320,384].map(m => <option key={m} value={m}>{m} MiB</option>)}
-              </select>
-            </label>
+            <ResourceFields summary={summary} streaming={streaming}
+              parallel={!!publishForm.existing || nodes.some(n => n.data.enabled && n.data.category === '数据源' && plugins[n.data.kind]?.parallelSource)} />
             {streaming ? (
               <div className="info-note">
                 选择一个源。MySQL 表先全量再跟踪增删改，Kafka 持续读取 JSON，PostgreSQL 仅轮询递增列。

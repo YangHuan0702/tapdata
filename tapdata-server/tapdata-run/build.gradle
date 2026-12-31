@@ -19,6 +19,7 @@ java {
 def flinkVersion = '1.20.1'
 
 dependencies {
+    runtimeOnly fileTree(dir: rootProject.file("plugins"), include: ["*.jar"])
     implementation("org.apache.flink:flink-sql-connector-mysql-cdc:3.4.0") { transitive = false }
     implementation("org.apache.flink:flink-connector-kafka:3.3.0-1.20") { transitive = false }
     implementation("org.apache.flink:flink-connector-base:1.20.1") { transitive = false }
@@ -72,4 +73,8 @@ tasks.register('stageRunner', Sync) {
     from tasks.jar
     from configurations.runtimeClasspath
     into layout.buildDirectory.dir('runner')
+}
+
+processResources {
+    from('../src/main/resources') { include 'META-INF/services/com.tapdata.engine.Connector' }
 }

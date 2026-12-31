@@ -28,7 +28,7 @@ public final class JdbcBatchSource extends RichSourceFunction<List<Map<String,Ob
             if ("数据处理".equals(n.category())) {
                 for (var rule : config.path("rules"))
                     if ("deduplicate".equals(rule.path("operation").asText())) return false;
-            } else if (!Set.of("postgres","mysql","mariadb").contains(n.kind())) return false;
+            } else if (!com.tapdata.engine.Connectors.get(n.kind()).chunkedJdbc()) return false;
         }
         return true;
     }
@@ -69,7 +69,7 @@ public final class JdbcBatchSource extends RichSourceFunction<List<Map<String,Ob
                     active=ps;
                     ps.setQueryTimeout(timeout);
                     ps.setMaxRows(limit+(increment.isBlank()?0:1));
-                    ps.setFetchSize("mysql".equals(c.kind()) ? Integer.MIN_VALUE : 128);
+                    ps.setFetchSize(com.tapdata.engine.Connectors.get(c.kind()).fetchSize());
                     try (var rs=ps.executeQuery()) {
                         var md=rs.getMetaData();
                         List<Map<String,Object>> chunk=new ArrayList<>();

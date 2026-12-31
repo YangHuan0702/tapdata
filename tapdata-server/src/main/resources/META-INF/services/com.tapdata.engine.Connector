@@ -1,0 +1,7 @@
+com.tapdata.engine.JdbcConnector$MySQL
+com.tapdata.engine.JdbcConnector$PostgreSQL
+com.tapdata.engine.JdbcConnector$MariaDB
+com.tapdata.engine.JdbcConnector$ClickHouse
+com.tapdata.engine.LocalConnector
+com.tapdata.engine.S3Connector
+com.tapdata.engine.KafkaConnector

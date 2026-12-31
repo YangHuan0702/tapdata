@@ -35,9 +35,11 @@ class StreamTest implements java.io.Serializable {
                 env.setParallelism(1);
                 env.enableCheckpointing(30000);
                 var c = new Connection("c","name",kind,"localhost",3306,"shop","tester","test",null,null,null,null);
-                var options = new RunOptions("flow","version","exec",true);
+                var options = new RunOptions("flow","version","exec",true,kind.equals("kafka") ? 3 : 1);
                 var node = new FlowNode("n",kind,"数据源",0,List.of(),"{\"table\":\"orders\"}");
-                Sources.create(env,options,node,c).transform("buffer",org.apache.flink.api.common.typeinfo.Types.LIST(org.apache.flink.api.common.typeinfo.TypeInformation.of(FlowRecord.class)),new FlushBuffer())
+                var source=Sources.create(env,options,node,c);
+                assertEquals(options.parallelism(),source.getParallelism());
+                source.transform("buffer",org.apache.flink.api.common.typeinfo.Types.LIST(org.apache.flink.api.common.typeinfo.TypeInformation.of(FlowRecord.class)),new FlushBuffer())
                         .addSink(new StreamSink(options,node));
                 assertTrue(env.getStreamGraph().getJobGraph().isCheckpointingEnabled());
             }

@@ -93,16 +93,43 @@ public final class FlowRepository {
         }
     }
 
+    private static final System.Logger LOG = System.getLogger(FlowRepository.class.getName());
+
+    public boolean streamMetrics(String node, Map<String,Object> metrics) {
+        try {
+            record(node,metrics,null);
+            return true;
+        } catch (SQLException e) {
+            LOG.log(System.Logger.Level.WARNING,"实时指标上报失败，下一周期重试",e);
+            return false;
+        }
+    }
+
+    public void checkpoint(long checkpointId) {
+        try (var db=open(); var ps=db.prepareStatement("""
+            UPDATE execution SET checkpoint_at=now(), checkpoint_id=?
+            WHERE id=? AND state='RUNNING'
+            """)) {
+            ps.setLong(1,checkpointId);
+            ps.setString(2,options.executionId());
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            LOG.log(System.Logger.Level.WARNING,"Checkpoint 完成时间上报失败",e);
+        }
+    }
+
     public void record(String node, Map<String, Object> metrics, Object cursor) throws SQLException {
         try (var db = open(); var ps = db.prepareStatement("""
-                UPDATE execution SET detail=coalesce(detail,'{}') || jsonb_build_object(
+                UPDATE execution SET input_at=CASE WHEN ? THEN now() ELSE input_at END,
+                detail=coalesce(detail,'{}') || jsonb_build_object(
                   'metrics',coalesce(detail->'metrics','{}') || ?::jsonb,
                   'cursors',coalesce(detail->'cursors','{}') || ?::jsonb)
                 WHERE id=? AND state='RUNNING'
                 """)) {
-            ps.setString(1, JSON.writeValueAsString(Map.of(node, metrics)));
-            ps.setString(2, cursor == null ? "{}" : JSON.writeValueAsString(Map.of(node, cursor)));
-            ps.setString(3, options.executionId());
+            ps.setBoolean(1,"数据源".equals(metrics.get("role")));
+            ps.setString(2, JSON.writeValueAsString(Map.of(node, metrics)));
+            ps.setString(3, cursor == null ? "{}" : JSON.writeValueAsString(Map.of(node, cursor)));
+            ps.setString(4, options.executionId());
             if (ps.executeUpdate() != 1) throw new SQLException("任务已停止");
         }
     }

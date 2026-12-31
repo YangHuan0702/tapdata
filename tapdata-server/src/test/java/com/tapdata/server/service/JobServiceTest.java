@@ -13,6 +13,33 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class JobServiceTest {
+    @Test void dynamicProfileSurvivesPersistenceAndShapesOperatorRequest() {
+        var jobs = configured(mock(KubernetesClient.class));
+        var profile = new JobResources(448,500,750,2,2,3,180,90,120);
+        assertEquals(profile,jobs.profile(profile.json()));
+        var spec = new ObjectMapper().valueToTree(jobs.deployment("tapdata-x","f","v","x",true,"352m",profile).getSpec());
+        assertEquals("448m",spec.at("/jobManager/resource/memory").asText());
+        assertEquals(0.5,spec.at("/jobManager/resource/cpu").asDouble());
+        assertEquals(0.75,spec.at("/taskManager/resource/cpu").asDouble());
+        assertEquals(2,spec.at("/taskManager/replicas").asInt());
+        assertEquals("2",spec.at("/flinkConfiguration/taskmanager.numberOfTaskSlots").asText());
+        assertEquals(3,spec.at("/job/parallelism").asInt());
+        assertEquals("3",spec.at("/job/args/9").asText());
+        ReflectionTestUtils.setField(jobs,"jobMemory","416m");
+        assertEquals(416,jobs.profile("{}").jobMemory());
+        assertEquals(profile,jobs.profile(profile.json()));
+    }
+
+    @Test void rejectsExcessResourcesAndInvalidAlertWindows() {
+        assertThrows(IllegalArgumentException.class,()->new JobResources(800,500,750,2,2,3,180,90,120));
+        assertThrows(IllegalArgumentException.class,()->new JobResources(384,500,750,1,1,2,180,90,120));
+        assertThrows(IllegalArgumentException.class,()->new JobResources(384,500,750,1,1,1,180,90,20));
+        assertThrows(IllegalArgumentException.class,()->new AlertDelivery(null,null,"http://localhost"));
+        var delivery = new AlertDelivery(null,null,"");
+        delivery.notifyPending();
+        delivery.stop();
+    }
+
     @Test void streamingModePinsResourcesAndRecovery() {
         var jobs = configured(mock(KubernetesClient.class));
         var spec = new ObjectMapper().valueToTree(jobs.deployment("tapdata-x", "f", "v", "x",true,"320m").getSpec());

@@ -6,6 +6,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Collectors;
 import com.tapdata.engine.Connection;
+import com.tapdata.engine.Connectors;
 import com.tapdata.engine.NodeEngine;
 import org.springframework.stereotype.Service;
 import org.slf4j.Logger;
@@ -53,8 +54,7 @@ public class Worker extends NodeEngine {
         require(!"run".equals(action), "正式运行必须通过 Flink Operator 提交");
         if ("test".equals(action)) {
             Connection c = mapper.treeToValue(request.path("connection"), Connection.class);
-            if (DATABASES.contains(c.kind())) query(c, "SELECT 1", 1, 30);
-            else metadata(c);
+            Connectors.get(c.kind()).test(this,c);
             return Map.of("message", "连接正常");
         }
         if ("metadata".equals(action)) {
@@ -98,6 +98,7 @@ public class Worker extends NodeEngine {
                     require(node.path("rules").isArray() && !node.path("rules").isEmpty(), "请添加处理规则");
                 } else {
                     require(c != null && c.kind().equals(kind), "请检查数据连接");
+                    Connectors.get(kind);
                 }
                 continue;
             }
@@ -105,7 +106,7 @@ public class Worker extends NodeEngine {
                 require(c != null, "请检查数据连接");
                 rows=read(c,node, 50, cursors.get(key));
                 if (node.hasNonNull("increment") && !node.path("increment").asText().isBlank()) {
-                    require(DATABASES.contains(kind), "增量模式仅适用于数据库");
+                    require(Connectors.get(kind).incremental(), "增量模式仅适用于数据库");
                     String field=node.path("increment").asText(); Set<Object> seen=new HashSet<>();
                     require(rows.stream().allMatch(r -> r.get(field) instanceof Integer || r.get(field) instanceof Long) && rows.stream().map(r->r.get(field)).allMatch(seen::add), "增量字段需为唯一且非空的递增整数");
                     if (!rows.isEmpty()) cursors.put(key, rows.get(Math.min(rows.size(),node.path("batch").asInt(1000))-1).get(field));

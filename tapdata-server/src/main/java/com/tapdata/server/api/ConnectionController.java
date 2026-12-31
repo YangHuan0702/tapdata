@@ -1,6 +1,6 @@
 package com.tapdata.server.api;
 
-import com.tapdata.engine.Connection;
+import com.tapdata.engine.*;
 
 import java.util.List;
 import java.util.Map;
@@ -19,7 +19,7 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/api/v1/connections")
 public class ConnectionController {
     public record Config(@NotBlank @Size(max=120) String name,
-                         @NotNull @Pattern(regexp="mysql|mariadb|postgres|warehouse|kafka|s3|local") String kind,
+                         @NotNull @Pattern(regexp="[a-z][a-z0-9_-]{0,19}") String kind,
                          @Size(max=255) @Pattern(regexp="[a-zA-Z0-9.:%_-]+") String host,
                          @Min(1) @Max(65535) Integer port,
                          @Size(max=128) String database,
@@ -36,6 +36,9 @@ public class ConnectionController {
         this.jdbc = jdbc;
         this.worker = worker;
     }
+
+    @GetMapping("/plugins")
+    public List<Connector.Info> plugins() { return Connectors.catalog(); }
 
     @GetMapping("/checks")
     public List<Map<String,Object>> checks() {
@@ -105,12 +108,15 @@ public class ConnectionController {
     }
 
     static Connection normalize(Config config, String id) {
-        boolean s3 = config.kind().equals("s3");
-        boolean local = config.kind().equals("local");
+        Connector.Location location;
+        try { location=Connectors.get(config.kind()).info().location(); }
+        catch (IllegalArgumentException e) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST,e.getMessage()); }
+        boolean s3 = location==Connector.Location.BUCKET;
+        boolean local = location==Connector.Location.LOCAL;
         boolean network = !s3 && !local;
         String database = text(config.database());
         if (network && (text(config.host()).isEmpty() || config.port() == null
-                || (!config.kind().equals("kafka") && database.isEmpty()))) {
+                || (location!=Connector.Location.TOPIC && database.isEmpty()))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing network connection settings");
         }
         if (s3 && (!text(config.bucket()).matches("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")

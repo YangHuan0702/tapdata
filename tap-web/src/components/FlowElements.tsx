@@ -15,7 +15,7 @@ import {
 import type { FlowEdge, FlowNode, NodeKind } from '../model';
 
 export function ConnectorIcon({ kind, size = 22 }: { kind: NodeKind; size?: number }) {
-  const Icon = {
+  const icons: Record<string, typeof Database> = {
     s3: Cloud,
     local: Folder,
     mysql: Database,
@@ -25,7 +25,8 @@ export function ConnectorIcon({ kind, size = 22 }: { kind: NodeKind; size?: numb
     transform: Braces,
     postgres: Database,
     warehouse: ArrowDownToLine,
-  }[kind];
+  };
+  const Icon = icons[kind] || Database;
   return (
     <span className={`connector-icon ${kind}`}>
       <Icon size={size} strokeWidth={1.8} />

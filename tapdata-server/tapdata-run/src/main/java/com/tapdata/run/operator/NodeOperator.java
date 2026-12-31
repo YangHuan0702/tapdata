@@ -75,7 +75,7 @@ public final class NodeOperator extends org.apache.flink.api.common.functions.Ab
                     engine.validateTarget(target, data, input);
                     repository.progress(label + " 校验通过，正在写入");
                 }
-                if (java.util.Set.of("mysql","mariadb","postgres").contains(target.kind())) {
+                if (com.tapdata.engine.Connectors.get(target.kind()).chunkedJdbc()) {
                     if (db == null) {
                         table = engine.identifier(data.path("table").asText(),target.kind());
                         db = engine.open(target,30,false);

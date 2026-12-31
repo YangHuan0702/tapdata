@@ -13,7 +13,7 @@ final class StreamSink extends RichSinkFunction<List<FlowRecord>>
         implements org.apache.flink.streaming.api.checkpoint.CheckpointedFunction {
     private final RunOptions options;
     private final FlowNode node;
-    private transient JdbcTarget target;
+    private transient StreamConnector.Target target;
     private transient FlowRepository repository;
     private transient long count, started, last, reported;
     private transient String label;
@@ -30,13 +30,7 @@ final class StreamSink extends RichSinkFunction<List<FlowRecord>>
         label = config.path("label").asText(node.id());
         var c = repository.connection(config.path("connectionId").asText());
         if (!c.kind().equals(node.kind())) throw new IllegalArgumentException("目标连接类型已改变");
-        var db = new NodeEngine(json).open(c,30,false);
-        try {
-            target = new JdbcTarget(db,c.kind(),config.path("table").asText());
-        } catch (Exception e) {
-            db.close();
-            throw e;
-        }
+        target = Sources.get(c.kind()).target(c,node);
         started = System.currentTimeMillis();
         repository.progress(label + " 已连接，等待实时数据");
     }
@@ -60,10 +54,10 @@ final class StreamSink extends RichSinkFunction<List<FlowRecord>>
     }
 
     private void publish(long now) throws Exception {
-        repository.record(node.id(),Map.of("label",label,"role",node.category(),"inputs",count,
-                    "outputs",count,"ms",now-started,"retries",getRuntimeContext().getAttemptNumber()),null);
+        boolean sent = repository.streamMetrics(node.id(),Map.of("label",label,"role",node.category(),"inputs",count,
+                    "outputs",count,"ms",now-started,"retries",getRuntimeContext().getAttemptNumber()));
         last = now;
-        reported = count;
+        if (sent) reported = count;
     }
 
     public void close() throws Exception { if (target != null) target.close(); }

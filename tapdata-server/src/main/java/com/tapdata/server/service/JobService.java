@@ -36,6 +36,18 @@ public class JobService {
     @Value("${kubernetes.job-manager-memory:384m}") private String jobMemory = "384m";
     @Value("${kubernetes.task-manager-memory:256m}") private String taskMemory = "256m";
 
+    @Value("${kubernetes.startup-timeout-seconds:300}") private int startupTimeout = 300;
+
+    public int defaultTaskMemory() {
+        return Integer.parseInt(taskMemory.replaceFirst("(?i)m(ib)?$", ""));
+    }
+
+    public JobResources profile(String json) {
+        if (json != null && !"{}".equals(json)) return JobResources.parse(json);
+        return new JobResources(Integer.parseInt(jobMemory.replaceFirst("(?i)m(ib)?$", "")),
+                1000,1000,1,1,1,startupTimeout,300,0);
+    }
+
     @Value("${kubernetes.web-ui-retention-minutes:5}") private int retentionMinutes = 5;
 
     int retentionMinutes() {
@@ -59,11 +71,17 @@ public class JobService {
 
     FlinkDeployment deployment(String name, String flow, String version, String execution,
                                boolean streaming, String memory) {
+        return deployment(name,flow,version,execution,streaming,memory,profile(null));
+    }
+
+    FlinkDeployment deployment(String name, String flow, String version, String execution,
+                               boolean streaming, String memory, JobResources resources) {
         var args = new java.util.ArrayList<>(List.of("--flow-id", flow, "--version-id", version, "--execution-id", execution));
         if (streaming) args.addAll(List.of("--mode","STREAMING"));
+        if (resources.parallelism()>1) args.addAll(List.of("--parallelism",String.valueOf(resources.parallelism())));
         var job = Map.of("jarURI", jarUri, "entryClass", entryClass,
                 "args", args,
-                "parallelism", 1, "upgradeMode", "stateless");
+                "parallelism", resources.parallelism(), "upgradeMode", "stateless");
         Map<String, Object> spec = Map.of("image", image, "imagePullPolicy", "Always",
                 "flinkVersion", "v1_20", "serviceAccount", serviceAccount,
                 "flinkConfiguration", Map.ofEntries(
@@ -71,7 +89,7 @@ public class JobService {
                         Map.entry("kubernetes.operator.jm-deployment.shutdown-ttl", (retentionMinutes() + 1L) + " min"),
                         Map.entry("restart-strategy.type", "none"),
                         Map.entry("jobmanager.memory.jvm-metaspace.size", "128m"),
-                        Map.entry("jobmanager.memory.heap.size", "128m"),
+                        Map.entry("jobmanager.memory.heap.size", (resources.jobMemory()-256)+"m"),
                         Map.entry("jobmanager.memory.off-heap.size", "64m"),
                         Map.entry("jobmanager.memory.jvm-overhead.min", "64m"),
                         // At 256 MiB, leave 40 MiB for task heap after JVM and Flink reservations.
@@ -81,9 +99,9 @@ public class JobService {
                         Map.entry("taskmanager.memory.framework.off-heap.size", "16m"),
                         Map.entry("taskmanager.memory.network.min", "16m"),
                         Map.entry("taskmanager.memory.managed.size", "8m"),
-                        Map.entry("taskmanager.numberOfTaskSlots", "1")),
-                "jobManager", Map.of("resource", Map.of("memory", jobMemory, "cpu", 1)),
-                "taskManager", Map.of("resource", Map.of("memory", memory, "cpu", 1), "replicas", 1),
+                        Map.entry("taskmanager.numberOfTaskSlots", Integer.toString(resources.slots()))),
+                "jobManager", Map.of("resource", Map.of("memory", resources.jobMemory()+"m", "cpu", resources.jobCpu()/1000.0)),
+                "taskManager", Map.of("resource", Map.of("memory", memory, "cpu", resources.taskCpu()/1000.0), "replicas", resources.replicas()),
                 "job", job);
         if (streaming) {
             var config = new java.util.HashMap<String,String>();
@@ -106,12 +124,12 @@ public class JobService {
     }
 
     public void submit(String name, String flow, String version, String execution) {
-        submit(name, flow, version, execution, false, 256);
+        submit(name, flow, version, execution, false, defaultTaskMemory(), profile(null));
     }
 
-    public void submit(String name, String flow, String version, String execution, boolean streaming, int memory) {
+    public void submit(String name, String flow, String version, String execution, boolean streaming, int memory, JobResources resources) {
         checkTarget();
-        var resource = deployment(name, flow, version, execution, streaming, memory == 256 ? taskMemory : memory + "m");
+        var resource = deployment(name, flow, version, execution, streaming, memory+"m",resources);
         // Distinguish local encoding errors from uncertain transport failures before create().
         try {
             client.getKubernetesSerialization().asJson(resource);

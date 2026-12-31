@@ -1,0 +1,3 @@
+com.tapdata.run.stream.Sources$Mysql
+com.tapdata.run.stream.Sources$Postgres
+com.tapdata.run.stream.Sources$Kafka

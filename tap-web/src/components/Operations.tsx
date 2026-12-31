@@ -1,3 +1,4 @@
+import { Alerts, OverviewCards, RunHealth } from './Monitoring';
 import ExecutionLog, { elapsed } from './ExecutionLog';
 import { useEffect, useState } from 'react';
 import { ReactFlow, Background, Controls, MarkerType, Position, useReactFlow } from '@xyflow/react';
@@ -195,7 +196,8 @@ export default function Operations({
     let active = true;
     async function load() {
       try {
-        const next = await request<Run[]>('/runs?flow=' + flow + '&alerts=' + alerts);
+        if (alerts && !detailId) return;
+        const next = await request<Run[]>(alerts ? '/runs?executionId='+detailId : '/runs?flow='+flow);
         if (active) {
           setRuns(next);
           setError('');
@@ -210,7 +212,7 @@ export default function Operations({
       active = false;
       clearInterval(timer);
     };
-  }, [flow, attempt, alerts]);
+  }, [flow, attempt, alerts, detailId]);
   async function act(r: Run, action: string) {
     try {
       if (action === 'retry') {
@@ -231,7 +233,7 @@ export default function Operations({
       setError(message(e));
     }
   }
-  const failures = runs.filter((r) => r.state === 'FAILED' && !r.acknowledged);
+
   const volumes = runs
     .filter((r) => r.detail)
     .slice(0, 24)
@@ -241,7 +243,7 @@ export default function Operations({
       return {
         name: r.name,
         date: r.startedAt,
-        count: Object.values(result.metrics || {}).reduce((sum, m) => sum + (m.written || 0), 0),
+        count: Object.values(result.metrics || {}).reduce((sum, m) => sum + (m.written ?? (m.role === '数据目标' ? m.outputs : 0)), 0),
       };
     });
   const max = Math.max(1, ...volumes.map((v) => v.count));
@@ -251,12 +253,7 @@ export default function Operations({
       {home && (
         <>
           <div className="summary-cards">
-            <a href="#runs">
-              执行中 <b>{runs.filter((r) => !r.finishedAt).length}</b>
-            </a>
-            <a href="#alerts">
-              待处理告警 <b>{failures.length}</b>
-            </a>
+            <OverviewCards />
             <a href="#runs">
               近 24 次写入行数 <b>{volumes.reduce((a, b) => a + b.count, 0).toLocaleString()}</b>
             </a>
@@ -277,10 +274,10 @@ export default function Operations({
           )}
         </>
       )}
-      <ManagementTable
-        rows={alerts ? failures : home ? runs.slice(0, 5) : runs}
-        title={alerts ? '待处理告警' : flow ? '流程运行日志' : home ? '最近执行' : '执行记录'}
-        emptyText={alerts ? '没有待处理告警' : '暂无执行记录'}
+      {alerts ? <Alerts open={select} /> : <ManagementTable
+        rows={home ? runs.slice(0, 5) : runs}
+        title={flow ? '流程运行日志' : home ? '最近执行' : '执行记录'}
+        emptyText={'暂无执行记录'}
         placeholder="搜索流程或错误"
         rowKey={(r) => r.id}
         searchText={(r) => r.name + ' ' + r.detail}
@@ -334,11 +331,12 @@ export default function Operations({
             ),
           },
         ]}
-      />
+      />}
       {detail && (
         <Dialog title={detail.name + ' · v' + detail.revision} onClose={() => select(undefined)}>
           <div className="run-meta">
             <Badge status={detail.state} />
+            {alerts && detail.state === 'FAILED' && <button className="button" onClick={() => act(detail,'retry')}>重试</button>}
             <span>{detail.streaming ? '实时同步' : '批量同步'} · {detail.taskMemory ?? 256} MiB</span>
             {detail.state === 'RUNNING' && detail.phase && <span>Flink · {detail.phase}</span>}
             {(detail.phase === 'RUNNING' && detail.state === 'RUNNING' || detail.webUiUntil) &&
@@ -352,6 +350,7 @@ export default function Operations({
             )}
           </div>
           {error && <p role="alert">{error}</p>}
+          <RunHealth key={detail.id} run={detail}/>
           <div className="run-layout">
             <div className="run-overview">
               <section className="run-graph">

@@ -67,7 +67,7 @@ export async function createFlow(flow: Pick<WorkspaceFlow, 'name' | 'nodes' | 'e
     }),
   );
 }
-export type ConnectionKind = 'mariadb' | 'mysql' | 'postgres' | 'warehouse' | 'kafka' | 's3' | 'local';
+export type ConnectionKind = string;
 export type DataConnection = {
   id: string;
   name: string;
@@ -90,8 +90,8 @@ export const createConnection = (config: Omit<DataConnection, 'id'>, id?: string
   });
 
 export function connectionLocation(connection: DataConnection) {
-  if (connection.kind === 's3') return `s3://${connection.bucket}`;
-  if (connection.kind === 'local') return connection.rootDirectory || '';
+  if (connection.bucket) return `s3://${connection.bucket}`;
+  if (connection.rootDirectory) return connection.rootDirectory || '';
   return `${connection.host}:${connection.port}`;
 }
 export type Summary = {
@@ -105,6 +105,7 @@ export type Summary = {
   minutes: number;
   streaming?: boolean;
   taskMemory?: number;
+  resources?: string;
   revision?: number;
   lastRun?: string;
   components?: string;
@@ -131,6 +132,11 @@ export type Report = {
 export type Run = {
   streaming?: boolean;
   taskMemory?: number;
+  resources?: string;
+  observedAt?: string;
+  inputAt?: string;
+  checkpointAt?: string;
+  checkpointId?: number;
   phase?: string;
   webUiUntil?: string;
   progress?: string;
